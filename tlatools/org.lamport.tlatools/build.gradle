@@ -2,12 +2,14 @@ plugins {
 	id "java"
 	id "maven-publish"
 	id "signing"
+	id "io.github.gradle-nexus.publish-plugin" version "2.0.0"
 }
 
 project.group = 'de.hhu.stups'
 project.version = "1.1.1-SNAPSHOT"
 
-final isSnapshot = project.version.endsWith("-SNAPSHOT")
+final snapshotsRepoUrl = "https://central.sonatype.com/repository/maven-snapshots/"
+final releasesStagingRepoUrl = "https://ossrh-staging-api.central.sonatype.com/service/local/"
 
 repositories {
 	mavenCentral()
@@ -88,18 +90,13 @@ publishing {
 			}
 		}
 	}
+}
 
+nexusPublishing {
 	repositories {
-		maven {
-			final releasesRepoUrl = "https://oss.sonatype.org/service/local/staging/deploy/maven2"
-			final snapshotsRepoUrl = "https://oss.sonatype.org/content/repositories/snapshots"
-			url isSnapshot ? snapshotsRepoUrl : releasesRepoUrl
-			if (project.hasProperty("ossrhUsername") && project.hasProperty("ossrhPassword")) {
-				credentials {
-					username project.ossrhUsername
-					password project.ossrhPassword
-				}
-			}
+		mavenCentral {
+			snapshotRepositoryUrl.set(uri(snapshotsRepoUrl))
+			nexusUrl.set(uri(releasesStagingRepoUrl))
 		}
 	}
 }
