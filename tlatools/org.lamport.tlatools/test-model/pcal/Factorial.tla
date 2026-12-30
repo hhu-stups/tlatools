@@ -21,10 +21,10 @@ EXTENDS Naturals, Sequences, TLC
   end algorithm
 ***************************************************************************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-8354903ee5c9ddae0b8bb4f55d782009
-VARIABLES result, pc, stack, arg1, u
+\* BEGIN TRANSLATION (chksum(pcal) = "bdf4fde5" /\ chksum(tla) = "f9927dd9")
+VARIABLES pc, result, stack, arg1, u
 
-vars == << result, pc, stack, arg1, u >>
+vars == << pc, result, stack, arg1, u >>
 
 Init == (* Global variables *)
         /\ result = 1
@@ -76,8 +76,18 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-53ca468546a563a45762642894b2b2a3
+\* END TRANSLATION
 
 
 Invariant == result \in Nat
+
+Computing == pc = "p1" /\ arg1 > 0
+
+Multiply == result' > result
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["Computing"] = 5
+       /\ p["Multiply"] = 4
+
 =============================================================================

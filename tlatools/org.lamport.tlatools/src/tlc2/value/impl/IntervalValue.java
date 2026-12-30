@@ -19,8 +19,8 @@ import tlc2.value.Values;
 import util.Assert;
 
 public class IntervalValue extends EnumerableValue
-implements Enumerable, Reducible {
-  public int low, high;   // the integer interval [low, high]
+implements Enumerable, Reducible, ParenthesizedSubset {
+  public final int low, high;   // the integer interval [low, high]
 
   /* Constructor */
   public IntervalValue(int low, int high) {
@@ -112,19 +112,23 @@ implements Enumerable, Reducible {
   @Override
   public final boolean isFinite() { return true; }
 
+  //@ also
+  //@ ensures this.low == \old(this.low) && this.high == \old(this.high);
+  //@ ensures \result == (this.high < this.low ? 0 : (\bigint) this.high - this.low + 1);
+  //@ signals (RuntimeException e) (\bigint) \old(this.high) - \old(this.low) + 1 > Integer.MAX_VALUE;
   @Override
   public final int size() {
     try {
 		if (this.high < this.low) {
 			return 0;
 		}
-		try {
-			return Math.addExact(Math.subtractExact(this.high, this.low), 1);
-		} catch (ArithmeticException e) {
+		final long sz = (long) this.high - this.low + 1;
+		if (sz > Integer.MAX_VALUE) {
 			Assert.fail("Size of interval value exceeds the maximum representable size (32bits): "
-			      + Values.ppr(this.toString()) + ".", getSource());
+			      + Values.ppr(this.low + ".." + this.high) + ".", getSource());
 			return 0; // unreachable, but it satisfies the compiler
 		}
+		return (int) sz;
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -150,8 +154,9 @@ implements Enumerable, Reducible {
   public final Value diff(Value val) {
     try {
       ValueVec diffElems = new ValueVec();
-      for (int i = this.low; i <= this.high; i++) {
-    	  Value elem = IntValue.gen(i);
+      final int sz = this.size();
+      for (int i = 0; i < sz; i++) {
+    	  Value elem = IntValue.gen(this.low + i);
         if (!val.member(elem)) diffElems.addElement(elem);
       }
       return new SetEnumValue(diffElems, true, cm);
@@ -167,8 +172,9 @@ implements Enumerable, Reducible {
   public final Value cap(Value val) {
     try {
       ValueVec capElems = new ValueVec();
-      for (int i = this.low; i <= this.high; i++) {
-    	  Value elem = IntValue.gen(i);
+      final int sz = this.size();
+      for (int i = 0; i < sz; i++) {
+    	  Value elem = IntValue.gen(this.low + i);
         if (val.member(elem)) capElems.addElement(elem);
       }
       return new SetEnumValue(capElems, true, cm);
@@ -187,8 +193,9 @@ implements Enumerable, Reducible {
 
       if (set instanceof Reducible) {
         ValueVec cupElems = new ValueVec();
-        for (int i = this.low; i <= this.high; i++) {
-          cupElems.addElement(IntValue.gen(i));
+        final int sz = this.size();
+        for (int i = 0; i < sz; i++) {
+          cupElems.addElement(IntValue.gen(this.low + i));
         }
         ValueEnumeration Enum = ((Enumerable)set).elements();
         Value elem;
@@ -247,19 +254,6 @@ implements Enumerable, Reducible {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return ((val instanceof IntervalValue) &&
-        this.high == ((IntervalValue)val).high &&
-        this.low == ((IntervalValue)val).low);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
 	@Override
 	public void write(final IValueOutputStream vos) throws IOException {
 		vos.writeByte(INTERVALVALUE);
@@ -273,9 +267,12 @@ implements Enumerable, Reducible {
     try {
       fp = FP64.Extend(fp, SETENUMVALUE);
       fp = FP64.Extend(fp, this.size()) ;
-      for (int i = this.low; i <= this.high; i++) {
+      final int sz = this.size();
+      //@ maintaining 0 <= i;
+      for (int i = 0; i < sz; i++) {
         fp = FP64.Extend(fp, INTVALUE);
-        fp = FP64.Extend(fp, i);
+        //@ assert (\bigint) this.low + i <= Integer.MAX_VALUE;
+        fp = FP64.Extend(fp, this.low + i);
       }
       return fp;
     }
@@ -355,17 +352,27 @@ implements Enumerable, Reducible {
 
   final class Enumerator implements ValueEnumeration {
     int index = low;
+    boolean done = high < low;
 
     @Override
-    public final void reset() { this.index = low; }
+    public final void reset() {
+      this.index = low;
+      this.done = high < low;
+    }
 
     @Override
     public final Value nextElement() {
-      if (this.index <= high) {
-    	  if (coverage) { cm.incSecondary(); }
-        return IntValue.gen(this.index++);
+      if (this.done) {
+        return null;
       }
-      return null;
+      if (coverage) { cm.incSecondary(); }
+      final int current = this.index;
+      if (current == high) {
+        this.done = true;
+      } else {
+        this.index++;
+      }
+      return IntValue.gen(current);
     }
 
   }

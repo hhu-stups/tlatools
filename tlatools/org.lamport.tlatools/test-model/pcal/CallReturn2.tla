@@ -48,12 +48,12 @@ EXTENDS Naturals, Sequences, TLC
   end algorithm
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-84a5cdf59d68214ad905732a585890ae
+\* BEGIN TRANSLATION (chksum(pcal) = "f5092fa7" /\ chksum(tla) = "23551e86")
 \* Procedure variable x of procedure P at line 13 col 16 changed to x_
 CONSTANT defaultInitValue
-VARIABLES depth, pc, stack, a, x_, y, aa, xx, yy, r, x, s
+VARIABLES pc, depth, stack, a, x_, y, aa, xx, yy, r, x, s
 
-vars == << depth, pc, stack, a, x_, y, aa, xx, yy, r, x, s >>
+vars == << pc, depth, stack, a, x_, y, aa, xx, yy, r, x, s >>
 
 Init == (* Global variables *)
         /\ depth = 3
@@ -195,5 +195,5 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-c8e76178d4d24aee35fa88a19dd439d8
+\* END TRANSLATION
 =============================================================================

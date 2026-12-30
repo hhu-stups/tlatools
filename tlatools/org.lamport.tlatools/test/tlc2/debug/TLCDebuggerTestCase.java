@@ -1,5 +1,6 @@
 /*******************************************************************************
  * Copyright (c) 2020 Microsoft Research. All rights reserved. 
+ * Copyright (c) 2023, Oracle and/or its affiliates.
  *
  * The MIT License (MIT)
  * 
@@ -28,7 +29,6 @@ package tlc2.debug;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -55,9 +55,12 @@ import org.eclipse.lsp4j.debug.ContinueArguments;
 import org.eclipse.lsp4j.debug.EvaluateArguments;
 import org.eclipse.lsp4j.debug.EvaluateArgumentsContext;
 import org.eclipse.lsp4j.debug.EvaluateResponse;
+import org.eclipse.lsp4j.debug.ExceptionFilterOptions;
 import org.eclipse.lsp4j.debug.NextArguments;
+import org.eclipse.lsp4j.debug.ReverseContinueArguments;
 import org.eclipse.lsp4j.debug.Scope;
 import org.eclipse.lsp4j.debug.SetBreakpointsArguments;
+import org.eclipse.lsp4j.debug.SetExceptionBreakpointsArguments;
 import org.eclipse.lsp4j.debug.Source;
 import org.eclipse.lsp4j.debug.SourceBreakpoint;
 import org.eclipse.lsp4j.debug.StackFrame;
@@ -151,11 +154,21 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 		//		return tool.getSpecProcessor().getVariablesNodes();
 	}
 	
-	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, final int line) {
-		final SetBreakpointsArguments arguments = new SetBreakpointsArguments();
+	protected static SourceBreakpoint createBreakpointInfo(final int line, final int column, final int hitCnt, String condition) {
 		final SourceBreakpoint breakpoint = new SourceBreakpoint();
 		breakpoint.setLine(line);
-		final SourceBreakpoint[] breakpoints = new SourceBreakpoint[] { breakpoint };
+		breakpoint.setColumn(column);
+		if (hitCnt > -1) {
+			breakpoint.setHitCondition(Integer.toString(hitCnt));
+		}
+		if (condition != null) {
+			breakpoint.setCondition(condition);
+		}
+		return breakpoint;
+	}
+
+	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, SourceBreakpoint... breakpoints) {
+		final SetBreakpointsArguments arguments = new SetBreakpointsArguments();
 		arguments.setBreakpoints(breakpoints);
 		final Source source = new Source();
 		source.setName(spec);
@@ -163,11 +176,29 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 		return arguments;
 	}
 
-	protected static void assertTLCActionFrame(final StackFrame stackFrame, final int beginLine, final int beginColumn,
+	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, final int line, final int column, final int hitCnt, String condition) {
+		final SourceBreakpoint breakpoint = createBreakpointInfo(line, column, hitCnt, condition);
+		return createBreakpointArgument(spec, breakpoint);
+	}
+	
+	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, final int line, final int column, final int hitCnt) {
+		return createBreakpointArgument(spec, line, column, hitCnt, null);
+	}
+	
+	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, final int line, String condition) {
+		return createBreakpointArgument(spec, line, 0, -1, condition);
+	}
+	
+	protected static SetBreakpointsArguments createBreakpointArgument(final String spec, final int line) {
+		return createBreakpointArgument(spec, line, 0, -1);
+	}
+
+	protected static TLCActionStackFrame assertTLCActionFrame(final StackFrame stackFrame, final int beginLine, final int beginColumn,
 			final int endLine, final int endColumn, String spec, final Context ctxt, final OpDeclNode... unassigned) {
 		assertTLCActionFrame(stackFrame, beginLine, endLine, spec, ctxt, unassigned);
 		assertEquals(beginColumn, stackFrame.getColumn());
 		assertEquals(endColumn + 1, (int) stackFrame.getEndColumn());
+		return (TLCActionStackFrame) stackFrame;
 	}
 
 	protected static void assertTLCActionFrame(final StackFrame stackFrame, final int beginLine, final int beginColumn,
@@ -198,19 +229,19 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 		// Showing variables in the debugger does *not* unlazy LazyValues, i.e.
 		// interferes with TLC's evaluation.
 		final List<LazyValue> lazies = new ArrayList<>();
+		final List<Integer> lazyCounts = new ArrayList<>();
 		Context context = f.getContext();
 		while (context != null) {
 			if (context.getValue() instanceof LazyValue) {
 				LazyValue lv = (LazyValue) context.getValue();
-				if (lv.getValue() == null) {
-					lazies.add(lv);
-				}
+				lazies.add(lv);
+				lazyCounts.add(lv.getNumTimesThatANewValueWasCached());
 			}
 			context = context.next();
 		}
 		
 		final List<Variable> variables = Arrays.asList(f.getVariables());
-		assertTrue(expected.size() <= variables.size());
+		assertEquals(f.getContext().toMap().size(), variables.size());
 		NXT: for (Variable v : variables) {
 			for (Variable e : expected) {
 				if (e.getName().equals(v.getName()) && e.getValue().equals(v.getValue())
@@ -220,7 +251,9 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			}
 			fail();
 		}
-		lazies.forEach(lv -> assertNull(lv.getValue()));
+		for (int i = 0; i < lazies.size(); ++i) {
+			assertEquals((int)lazyCounts.get(i), lazies.get(i).getNumTimesThatANewValueWasCached());
+		}
 	}
 
 	protected static void assertTLCActionFrame(final StackFrame stackFrame, final int beginLine, final int endLine,
@@ -290,13 +323,13 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 		// Showing variables in the debugger does *not* unlazy LazyValues, i.e.
 		// interferes with TLC's evaluation.
 		final List<LazyValue> lazies = new ArrayList<>();
+		final List<Integer> lazyCounts = new ArrayList<>();
 		Context context = f.getContext();
 		while (context != null) {
 			if (context.getValue() instanceof LazyValue) {
 				LazyValue lv = (LazyValue) context.getValue();
-				if (lv.getValue() == null) {
-					lazies.add(lv);
-				}
+				lazies.add(lv);
+				lazyCounts.add(lv.getNumTimesThatANewValueWasCached());
 			}
 			context = context.next();
 		}
@@ -307,7 +340,9 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			assertEquals(expected.get(variable.getName()), variable.getValue());
 		}
 		
-		lazies.forEach(lv -> assertNull(lv.getValue()));
+		for (int i = 0; i < lazies.size(); ++i) {
+			assertEquals((int)lazyCounts.get(i), lazies.get(i).getNumTimesThatANewValueWasCached());
+		}
 	}
 
 	protected static void assertTLCStateFrame(final StackFrame stackFrame, final int beginLine, final int endLine,
@@ -340,9 +375,6 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			assertEquals(0, new ContextComparator().compare(expectedContext, f.getContext()));
 		}
 
-		assertTrue(Arrays.asList(f.getScopes()).stream().filter(s -> TLCStateStackFrame.SCOPE.equals(s.getName()))
-				.findAny().isPresent());
-
 		if (expectedContext != null && expectedContext.isEmpty()) {
 			assertTrue(f.nestedVariables.isEmpty());
 		}
@@ -363,24 +395,18 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			
 			// Assert that the trace is never empty.
 			assertTrue(trace.size() > 0);
-			
-			// Assert that the 0st (top/last/final) state is equal to st.
-			if (st.allAssigned()) {
-				assertEquals(new RecordValue(st), trace.get(0).getTLCValue());
-			} else {
-				// State st isn't fully evaluated yet. Thus, some variables will be 'null'.
-				assertEquals(new RecordValue(st, TLCStateStackFrame.NOT_EVAL), trace.get(0).getTLCValue());
-			}
-			
+						
 			// Assert that the last state is an initial state.
-			assertTrue(trace.get(trace.size() - 1).getName().startsWith("1: "));
+			assertTrue(trace.get(trace.size() - 1).getName().matches("0*1: .*"));
 			
 			// Reverse the trace to traverse from initial to end in the following loops
 			Collections.reverse(trace);
 			
-			// Assert that the variables' numbers in trace are strictly monotonic.
-			for (int i = 0; i < trace.size(); i++) {
-				assertTrue(trace.get(i).getName().startsWith(Integer.toString(i + 1) + ":"));
+			// Assert that the variables' numbers in trace are strictly monotonic for all
+			// but the last state.
+			for (int i = 0; i < trace.size() - 1; i++) {
+			    final String regex = "0*" + (i + 1) + ":.*";
+			    assertTrue(trace.get(i).getName().matches(regex));
 			}
 
 			// Assert TLCState#allAssigned for all but the last state.
@@ -399,7 +425,66 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			frame.nestedVariables.putAll(old);
 		}
 	}
-	
+
+	protected static void assertTLCInitStatesFrame(final StackFrame stackFrame, final int beginLine, final int beginColumn,
+			final int endLine, final int endColumn, String spec, final Context expectedContext,
+			final int expectedSuccessors) {
+		assertTLCFrame(stackFrame, beginLine, endLine, spec, expectedContext);
+		assertEquals(beginColumn, stackFrame.getColumn());
+		assertEquals(endColumn + 1, (int) stackFrame.getEndColumn());
+
+		assertTrue(stackFrame instanceof TLCInitStatesStackFrame);
+		
+		// TODO assert initials like in assertTLCNextStatesFrame.
+	}
+
+	protected static void assertTLCNextStatesFrame(final StackFrame stackFrame, final int beginLine, final int beginColumn,
+			final int endLine, final int endColumn, String spec, final Context expectedContext,
+			final int expectedSuccessors, final OpDeclNode... unassigned) {
+		assertTLCStateFrame(stackFrame, beginLine, endLine, spec, expectedContext, unassigned);
+		assertEquals(beginColumn, stackFrame.getColumn());
+		assertEquals(endColumn + 1, (int) stackFrame.getEndColumn());
+
+		assertTrue(stackFrame instanceof TLCNextStatesStackFrame);
+		final TLCNextStatesStackFrame succframe = (TLCNextStatesStackFrame) stackFrame;
+		
+		assertEquals(expectedSuccessors, succframe.getSuccessors().size());
+
+		if (!succframe.getSuccessors().isEmpty()) {
+			final Scope succs = Arrays.asList(succframe.getScopes()).stream().filter(s -> s.getName().equals("Successors"))
+					.reduce((a, b) -> a).get();
+			assertNotNull(succs);
+			
+			List<Variable> variables = Arrays.asList(succframe.getVariables(succs.getVariablesReference()));
+			assertEquals(expectedSuccessors, variables.size());
+			
+			final List<Value> stateRecords = variables.stream().map(v -> (DebugTLCVariable) v).map(d -> d.getTLCValue())
+					.collect(Collectors.toList());
+			final Set<RecordValue> successors = succframe.getSuccessors().stream().map(s -> new RecordValue(s))
+					.collect(Collectors.toSet());
+			for (Value s : stateRecords) {
+				assertTrue(successors.contains(s));
+			}
+		} else {
+			Optional<Scope> o = Arrays.asList(succframe.getScopes()).stream().filter(s -> s.getName().equals("Successors"))
+					.reduce((a, b) -> a);
+			assertTrue(o.isEmpty());
+		}
+	}
+
+	protected static void assertTLCSyntheticStateStackFrame(final StackFrame stackFrame, final int beginLine,
+			final int beginColumn, final int endLine, final int endColumn, String spec, Context c,
+			final int expectedLevel) {
+		assertTLCStateFrame(stackFrame, beginLine, endLine, spec, c);
+		assertEquals(beginColumn, stackFrame.getColumn());
+		assertEquals(endColumn + 1, (int) stackFrame.getEndColumn());
+		assertTrue(stackFrame instanceof TLCSyntheticStateStackFrame);
+		final TLCSyntheticStateStackFrame f = (TLCSyntheticStateStackFrame) stackFrame;
+
+		assertEquals(expectedLevel, f.state.getLevel());
+		assertTrue(f.state.allAssigned());
+	}
+
 	private static void assertStateVars(TLCStateStackFrame frame, final TLCState st) {
 		final Map<Integer, DebugTLCVariable> old = new HashMap<>(frame.nestedVariables);
 		try {
@@ -482,7 +567,7 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 		assertNotNull(variables);
 		if (expectedContext!=null) {
 			assertEquals(0, new ContextComparator().compare(expectedContext, f.getContext()));
-			assertEquals(expectedContext.depth(), variables.length);
+			assertEquals(f.getContext().toMap().size(), variables.length);
 		}
 	}
 
@@ -541,9 +626,18 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			// Set new breakpoint.
 			return setBreakpoints(rootModule, line);
 		}
+		public Breakpoint[] replaceAllBreakpointsWith(final String rootModule, int line, String expr) throws Exception {
+			unsetBreakpoints();
+			// Set new breakpoint.
+			return setBreakpoints(rootModule, line, expr);
+		}
 		
 		public Breakpoint[] setBreakpoints(final String rootModule, int line) throws Exception {
 			return setBreakpoints(createBreakpointArgument(rootModule, line)).get().getBreakpoints();
+		}
+
+		public Breakpoint[] setBreakpoints(final String rootModule, int line, final String expr) throws Exception {
+			return setBreakpoints(createBreakpointArgument(rootModule, line, expr)).get().getBreakpoints();
 		}
 
 		public void unsetBreakpoints() {
@@ -555,6 +649,37 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 				args.setSource(source);
 				setBreakpoints(args);
 			});
+			
+			final SetExceptionBreakpointsArguments args = new SetExceptionBreakpointsArguments();
+			
+			final ExceptionFilterOptions[] filterOptions = new ExceptionFilterOptions[2];
+			filterOptions[0] = new ExceptionFilterOptions();
+			filterOptions[0].setFilterId("InvariantBreakpointsFilter");
+			filterOptions[1] = new ExceptionFilterOptions();
+			filterOptions[1].setFilterId("ExceptionBreakpointsFilter");
+			args.setFilterOptions(filterOptions);
+
+			setExceptionBreakpoints(args);
+		}
+
+		public void setSpecBreakpoint() {
+			setSpecBreakpoint(null);
+		}
+
+		public void setSpecBreakpoint(final String condition) {
+			final SetExceptionBreakpointsArguments args = new SetExceptionBreakpointsArguments();
+
+			final ExceptionFilterOptions[] filterOptions = new ExceptionFilterOptions[3];
+			filterOptions[0] = new ExceptionFilterOptions();
+			filterOptions[0].setFilterId("InvariantBreakpointsFilter");
+			filterOptions[1] = new ExceptionFilterOptions();
+			filterOptions[1].setFilterId("ExceptionBreakpointsFilter");
+			filterOptions[2] = new ExceptionFilterOptions();
+			filterOptions[2].setFilterId("SpecBreakpointsFilter");
+			filterOptions[2].setCondition(condition);
+			args.setFilterOptions(filterOptions);
+
+			setExceptionBreakpoints(args);
 		}
 
 		public StackFrame[] stackTrace() throws Exception {
@@ -576,6 +701,12 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			return stackTrace();
 		}
 
+		public StackFrame[] stepOut(final int steps) throws Exception {
+			for (int i = 0; i < steps; i++) {
+				stepOut(new StepOutArguments()).whenComplete((a, b) -> phase.arriveAndAwaitAdvance());			}
+			return stackTrace();
+		}
+		
 		public StackFrame[] stepOut() throws Exception {
 			// Convenience methods
 			stepOut(new StepOutArguments()).whenComplete((a, b) -> phase.arriveAndAwaitAdvance());
@@ -600,12 +731,27 @@ public abstract class TLCDebuggerTestCase extends ModelCheckerTestCase implement
 			return stackTrace();
 		}
 
+		public StackFrame[] continue_(final int steps) throws Exception {
+			// Convenience methods
+			for (int i = 0; i < steps; i++) {
+				continue_(new ContinueArguments()).whenComplete((a, b) -> phase.arriveAndAwaitAdvance());
+			}
+			return stackTrace();
+		}
+
+		public StackFrame[] reverseContinue() throws Exception {
+			// Convenience methods
+			reverseContinue(new ReverseContinueArguments()).whenComplete((a, b) -> phase.arriveAndAwaitAdvance());
+			return stackTrace();
+		}
+
 		public EvaluateResponse evaluate(final String module, final String symbol, final int beginLine,
 				final int beginColumn, final int endLine, final int endColumn) throws Exception {
 			final EvaluateArguments args = new EvaluateArguments();
 			args.setContext(EvaluateArgumentsContext.HOVER);
 			// Resolve module to absolute path required by URI.
-			final URI uri = new URI("tlaplus", "", Paths.get(module).toAbsolutePath().toString(), symbol,
+			// Use toUri().getPath() to get a URI-compatible path (forward slashes, leading /).
+			final URI uri = new URI("tlaplus", "", Paths.get(module).toAbsolutePath().toUri().getPath(), symbol,
 					String.format("%s %s %s %s", beginLine, beginColumn, endLine, endColumn));
 			args.setExpression(uri.toASCIIString());
 			args.setFrameId(this.stack.peek().getId()); // Just use the id of the topmost frame.

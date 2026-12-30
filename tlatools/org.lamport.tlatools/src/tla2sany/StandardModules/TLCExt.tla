@@ -1,6 +1,7 @@
 ------------------------------- MODULE TLCExt -------------------------------
 
 LOCAL INSTANCE TLC
+LOCAL INSTANCE Integers
   (*************************************************************************)
   (* Imports the definitions from the modules, but doesn't export them.    *)
   (*************************************************************************)
@@ -26,26 +27,46 @@ AssertError(err, exp) ==
 
 -----------------------------------------------------------------------------
 
-Trace == 
-  (******************************************************************************)
-  (* The sequence of states (represented as a record whose DOMAIN is the set of *)
-  (* a spec's variables) from an initial state to the current state.  In other  *)
-  (* words, a prefix - of a behavior - ending with the current state.  A way to *)
-  (* think about this operator is to see it as an implicit history variable     *)
-  (* that does not have to be explicitly specified at the level of the spec.    *)
-  (*                                                                            *)
-  (* Note that op is incompatible with TLC!RandomElement and Randomization (see *)
-  (* tlc2.tool.TLCTrace.getTrace(LongVec)) and will cause TLC to crash.  This   *)
-  (* technical limitation could be removed though.                              *)
-  (*                                                                            *)
-  (* Beware that Trace is prohibitively expensive when evaluated as part of     *)
-  (* the next-state relation or constraints in model-checking mode.             *)
-  (******************************************************************************)
-  TRUE \* TODO
+TLCGetOrDefault(key, defaultVal) ==
+  CHOOSE n : TRUE
+
+TLCGetAndSet(key, Op(_,_), val, defaultVal) ==
+  LET oldVal == TLCGetOrDefault(key, defaultVal)
+  IN CHOOSE v \in {oldVal} : TLCSet(key, Op(oldVal, val))
 
 -----------------------------------------------------------------------------
 
-(* HERE BE DRAGONS! The operators below are experimental! *)
+(* HERE BE DRAGONS! The operators below are experimental! You will probably not need them! *)
+
+CounterExample ==
+    (****************************************************************************)
+    (* In the scope of POSTCONDITION, the operator CounterExample is equivalent *)
+    (* to a (directed) graph represented as [state: States, action: Actions]    *)
+    (* with                                                                     *)
+    (*   States \subseteq [ Variables -> Values ]                               *)
+    (* and                                                                      *)
+    (*  Actions \subseteq                                                       *)
+    (*            (CounterExample.state \X Action \X CounterExample.state).     *)
+    (* If TLC found no violations, then CounterExample.states equals {} and     *)
+    (* CounterExample.actions equals {}.  If only initial state violates a      *)
+    (* (safety) property, CounterExample.state is a set of those states, and    *)
+    (* CounterExample.actions = {}.                                             *)
+    (****************************************************************************)
+    TRUE
+
+ToTrace(CE) ==
+	(* 
+	This definition is implemented by the TLCExt#toTrace Java module override. It
+	is commented because FiniteSetsExt is part of the CommunityModules, but not
+	tla2tools.
+
+	LET F == INSTANCE FiniteSetsExt
+	IN F!FoldSet(LAMBDA a, acc: acc @@ [n \in {a[1]} |-> a[2]], [n \in {} |-> n], CounterExample.state)
+
+	*)
+	TRUE 
+
+-----------------------------------------------------------------------------
 
 TLCModelValue(str) ==
   (******************************************************************************)
@@ -111,9 +132,41 @@ PickSuccessor(exp) ==
   (* evaluates to FALSE.  To always pick successor states manually, use         *)
   (* PickSuccessor(FALSE). To pick successor states when the current prefix of  *)
   (* behaviors exceeds 22 states, use PickSuccessor(TLCGet("level") < 23).      *)
+  (* Evaluates to TRUE when evaluated in the context of a constant- or          *)
+  (* state-level formula.  Also evaluates to TRUE if PickSuccessor appears as   *)
+  (* part of the next-state relation and the successor state has not been       *)
+  (* fully determined yet.                                                      *)
   (******************************************************************************)
   IF (exp)
   THEN TRUE
   ELSE CHOOSE bool \in BOOLEAN : TRUE 
 
-=============================================================================
+-----------------------------------------------------------------------------
+
+TLCCache(expression, closure) ==
+  (******************************************************************************)
+  (* Equals the value that an earlier evaluation of the expression evaluated to *)
+  (* iff the closure of the earlier evaluation and this evaluation are equal.   *)
+  (*                                                                            *)
+  (* Works in constant and state-level contexts.                                *)
+  (******************************************************************************)
+  expression
+
+TLCFP(var) ==
+  (******************************************************************************)
+  (* Equals the value that TLC gives to the given input when the value is       *)
+  (* being fingerprinted.                                                       *)
+  (* Implementation note: Equals the lower 32 bits until TLC supports longs     *)
+  (******************************************************************************)
+  CHOOSE i \in Int: TRUE
+
+-----------------------------------------------------------------------------
+
+TLCEvalDefinition(definitionName) ==
+  (******************************************************************************)
+  (* Equals the value of the definition with the given name.                    *)
+  (* Throws an error if the definition cannot be found.                         *)
+  (******************************************************************************)
+  TRUE \* TODO
+
+============================================================================

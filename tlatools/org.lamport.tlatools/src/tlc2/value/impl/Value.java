@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Mon 30 Apr 2007 at 15:30:13 PST by lamport
 //      modified on Wed Dec  5 23:18:07 PST 2001 by yuanyu
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.stream.Collectors;
 
+import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.SemanticNode;
 import tlc2.TLCGlobals;
 import tlc2.tool.FingerprintException;
@@ -90,9 +92,6 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
   /* This method returns a new value after taking the excepts. */
   public abstract Value takeExcept(ValueExcept[] exs);
 
-  /* This method returns true iff val can be assigned to this. */
-  abstract boolean assignable(Value val);
-  
   public abstract Value normalize();
 
   @Override
@@ -177,24 +176,56 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
             SetDiffValue diff = (SetDiffValue)this;
             return diff.elements().nextElement() == null;
           }
+        // THEOREM ESE_FcnSetEmpty ==
+        //   ASSUME NEW S, NEW T
+        //   PROVE  [S -> T] = {} <=> (S # {} /\ T = {})
+        //
+        // [{} -> T] is { <<>> } for every T, which is why the empty domain rules
+        // out the empty set instead of implying it.
         case SETOFFCNSVALUE:
           {
             SetOfFcnsValue fcns = (SetOfFcnsValue)this;
-            return fcns.elements().nextElement() == null;
+            return !fcns.domain.isEmpty() && fcns.range.isEmpty();
           }
+        // THEOREM ESE_RcdSetEmpty ==
+        //   ASSUME NEW S, NEW T
+        //   PROVE  [n1 : S, n2 : T] = {} <=> (S = {} \/ T = {})
         case SETOFRCDSVALUE:
           {
             SetOfRcdsValue srv = (SetOfRcdsValue)this;
-            return srv.elements().nextElement() == null;
+            for (int i = 0; i < srv.values.length; i++) {
+              if (srv.values[i].isEmpty()) { return true; }
+            }
+            // return false would still be correct even if TLA+ allowed constructing/
+            // an empty set of records, because such a set would be equal to { <<>> }.
+            return false;
           }
+        // THEOREM ESE_TupleSetEmpty ==
+        //   ASSUME NEW S, NEW T
+        //   PROVE  S \X T = {} <=> (S = {} \/ T = {})
         case SETOFTUPLESVALUE:
           {
             SetOfTuplesValue stv = (SetOfTuplesValue)this;
-            return stv.elements().nextElement() == null;
+            for (int i = 0; i < stv.sets.length; i++) {
+              if (stv.sets[i].isEmpty()) { return true; }
+            }
+            // return false would still be correct even if TLA+ allowed constructing/
+            // an empty product, because such a product would be equal to { <<>> }.
+            return false;
           }
+        // THEOREM ESE_SubsetNonEmpty ==
+        //   ASSUME NEW S
+        //   PROVE  SUBSET S # {}
+        //
+        // SUBSET S always contains {}, whereas a k-subset can be empty.
+        //
+        // THEOREM KSubsetTooLargeEmpty == kSubset(4, 1..3) = {}
+        // THEOREM KSubsetNegativeEmpty == kSubset(-1, 1..3) = {}
         case SUBSETVALUE:
           {
-            // SUBSET S is never empty.  (It always contains {}.)
+            if (this instanceof KSubsetValue) {
+              return ((KSubsetValue) this).hasNoElements();
+            }
             return false;
           }
         case UNIONVALUE:
@@ -206,6 +237,13 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
           {
             SetPredValue spv = (SetPredValue)this;
             return spv.elements().nextElement() == null;
+          }
+        // An overridden value such as Nat, Int, or Seq(S) cannot be enumerated,
+        // which is why the module that defines it has to answer this.
+        case USERVALUE:
+          {
+            UserValue uv = (UserValue)this;
+            return uv.userObj.isEmpty();
           }
         default:
           Assert.fail("Shouldn't call isEmpty() on value " + Values.ppr(this.toString()), getSource());
@@ -272,18 +310,22 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
 
   /**
    * This method selects the component of this value. The component is
-   * specified by path.
+   * specified by <code>path</code>. For instance, <code>val.select([1, "a"])</code>
+   * is equivalent to the TLA+ <code>val[1].a</code>.
+   *
+   * @return the selected value, or null if reading some component of the path cannot
+   *         be done because the value is not in the function's domain
    */
   public final Value select(Value[] path) {
     try {
       Value result = this;
       for (int i = 0; i < path.length; i++) {
-        if (!(result instanceof Applicable)) {
+        if (!(result instanceof FunctionValue)) {
           Assert.fail("Attempted to apply EXCEPT construct to the value " +
                 Values.ppr(result.toString()) + ".", getSource());
         }
         Value elem = path[i];
-        result = ((Applicable)result).select(elem);
+        result = ((FunctionValue)result).select(elem);
         if (result == null) return null;
       }
       return result;
@@ -364,6 +406,11 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
         else { throw e; }
       }
   }
+
+  /* Write this value as an operand of \cup, \cap, or \. */
+  public StringBuffer toStringForCupCapDiff(StringBuffer sb, int offset, boolean swallow) {
+    return this.toString(sb, offset, swallow);
+  }
   
 	public TLCVariable toTLCVariable(final TLCVariable variable, Random rnd) {
 		variable.setInstance(this);
@@ -395,5 +442,10 @@ public abstract class Value implements ValueConstants, Serializable, IValue {
 					.collect(Collectors.toList());
 		}
 		return new ArrayList<>(0);
+	}
+
+	public String getNonEnumerableErrorMsg(final ExprNode exprNode) {
+		return "TLC encountered a non-enumerable quantifier bound\n" +
+                Values.ppr(this.toString()) + ".\n" + exprNode.toString();
 	}
 }

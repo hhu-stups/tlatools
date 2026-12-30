@@ -20,16 +20,16 @@ pj:   M[self] := M[self - 1];
   end algorithm
 
 ----------- MODULE Dijkstra1 -----------
-EXTENDS FiniteSets, Naturals
+EXTENDS FiniteSets, Naturals, TLC
 
 CONSTANT K, N
 
 ASSUME (K > N) /\ (N > 0) 
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-64143a14f748e286ec27eafe96303703
-VARIABLES M, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "745d7796" /\ chksum(tla) = "72549c2c")
+VARIABLES pc, M
 
-vars == << M, pc >>
+vars == << pc, M >>
 
 ProcSet == {0} \cup (1..(N-1))
 
@@ -67,7 +67,11 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(P0)
         /\ \A self \in 1..(N-1) : WF_vars(Pi(self))
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-80735c28b54285a89ec67fce31b85c9d
+\* END TRANSLATION
+
+SingleToken == Cardinality({i \in ProcSet : \/ (i = 0 /\ M[0] = M[N-1]) \/ (i > 0 /\ M[i] # M[i-1])}) = 1
+
+TokenPasses == \E i \in ProcSet : pc[i] = "pj" /\ pc'[i] = "pi"
 
 HasToken(self) == \/ (self = 0) /\ (M[0] = M[N - 1])
                   \/ (self > 0) /\ (M[self] # M[self - 1])
@@ -81,4 +85,9 @@ EventuallyJustOneHoldsToken == <>[] (Cardinality(TokenHolders) = 1)
 THEOREM Spec => [] SomeoneHoldsToken
 
 THEOREM Spec => EventuallyJustOneHoldsToken
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["SingleToken"] = 2975
+       /\ p["TokenPasses"] = 7065
 ========================================

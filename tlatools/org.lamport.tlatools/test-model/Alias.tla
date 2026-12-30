@@ -1,12 +1,12 @@
----- CONFIG Alias ----
-SPECIFICATION FairSpec
-INVARIANT Inv
-PROPERTY Prop
-ALIAS Alias
-======================
+
+
+
+
+
+
 
 ---- MODULE Alias ----
-EXTENDS Integers, TLC, Sequences
+EXTENDS Integers, TLC, Sequences, TLCExt
 
 VARIABLES x, y
 vars == <<x,y>>
@@ -49,17 +49,396 @@ Alias == IF TLCGet("config").mode = "simulate" THEN
           b |-> x' = x,
           anim |-> Animation(x, y), \* Animation
           te |-> ENABLED Next,      \* Trace Expression
-          TLCGetAction |-> TLCGet("action")]
-         ELSE 
-         [y |-> y, \* x and y reordered.
+          TLCGetAction |-> TLCGet("action"),
+          lvl |-> [ i \in {1,2} |-> TLCGet("level")]]
+         ELSE IF TLCGet("spec").impliedtemporals # {} THEN
+         [yy |-> y, \* x and y reordered.
           x |-> x, 
           a |-> x' - x, 
           b |-> x' = x,
           anim |-> Animation(x, y), \* Animation
-          te |-> ENABLED Next]      \* Trace Expression
-         
+          te |-> ENABLED Next,      \* Trace Expression
+          lvl |-> [ i \in {1,2} |-> TLCGet("level")]]
+         ELSE
+         [yy |-> y, \* x and y reordered.
+          x |-> x, 
+          a |-> x' - x, 
+          b |-> x' = x,
+          anim |-> Animation(x, y), \* Animation
+          te |-> ENABLED Next,      \* Trace Expression
+          lvl |-> [ i \in {1,2} |-> TLCGet("level")]]
+
+\* Omits x, which Prop refers to.
+YAlias == [y |-> y]
+
+\* Violated by the step from x = 3 to x = 4. TLC finds the violation in the
+\* behavior graph, like a safety property.
+SafetyProp == [](x >= 3 => [](x < 4))
+
+PostCondition ==
+	/\ TLCGet("config").mode = "bfs" => TLCSet(42, TLCGet("generated"))
+  	/\ CounterExample = 
+  	   IF TLCGet("config").mode = "simulate" THEN
+  	   	[ action |->
+	      { << << 1,
+	              [ x |-> 1,
+	                y |-> FALSE,
+	                a |-> 1,
+	                b |-> FALSE,
+	                anim |-> "e1: 1 e2: FALSE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "UnnamedAction",
+	                      location |->
+	                          [ beginLine |-> 26,
+	                            beginColumn |-> 18,
+	                            endLine |-> 26,
+	                            endColumn |-> 26,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<1, 1>> ] >>,
+	           [ name |-> "A",
+	             location |->
+	                 [ beginLine |-> 15,
+	                   beginColumn |-> 1,
+	                   endLine |-> 17,
+	                   endColumn |-> 13,
+	                   module |-> "Alias" ] ],
+	           << 2,
+	              [ x |-> 2,
+	                y |-> TRUE,
+	                a |-> 1,
+	                b |-> FALSE,
+	                anim |-> "e1: 2 e2: TRUE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "A",
+	                      location |->
+	                          [ beginLine |-> 15,
+	                            beginColumn |-> 1,
+	                            endLine |-> 17,
+	                            endColumn |-> 13,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<2, 2>> ] >> >>,
+	        << << 2,
+	              [ x |-> 2,
+	                y |-> TRUE,
+	                a |-> 1,
+	                b |-> FALSE,
+	                anim |-> "e1: 2 e2: TRUE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "A",
+	                      location |->
+	                          [ beginLine |-> 15,
+	                            beginColumn |-> 1,
+	                            endLine |-> 17,
+	                            endColumn |-> 13,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<2, 2>> ] >>,
+	           [ name |-> "A",
+	             location |->
+	                 [ beginLine |-> 15,
+	                   beginColumn |-> 1,
+	                   endLine |-> 17,
+	                   endColumn |-> 13,
+	                   module |-> "Alias" ] ],
+	           << 3,
+	              [ x |-> 3,
+	                y |-> FALSE,
+	                a |-> 1,
+	                b |-> FALSE,
+	                anim |-> "e1: 3 e2: FALSE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "A",
+	                      location |->
+	                          [ beginLine |-> 15,
+	                            beginColumn |-> 1,
+	                            endLine |-> 17,
+	                            endColumn |-> 13,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<3, 3>> ] >> >>,
+	        << << 3,
+	              [ x |-> 3,
+	                y |-> FALSE,
+	                a |-> 1,
+	                b |-> FALSE,
+	                anim |-> "e1: 3 e2: FALSE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "A",
+	                      location |->
+	                          [ beginLine |-> 15,
+	                            beginColumn |-> 1,
+	                            endLine |-> 17,
+	                            endColumn |-> 13,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<3, 3>> ] >>,
+	           [ name |-> "A",
+	             location |->
+	                 [ beginLine |-> 15,
+	                   beginColumn |-> 1,
+	                   endLine |-> 17,
+	                   endColumn |-> 13,
+	                   module |-> "Alias" ] ],
+	           << 4,
+	              [ x |-> 4,
+	                y |-> TRUE,
+	                a |-> 0,
+	                b |-> TRUE,
+	                anim |-> "e1: 4 e2: TRUE",
+	                te |-> TRUE,
+	                TLCGetAction |->
+	                    [ name |-> "A",
+	                      location |->
+	                          [ beginLine |-> 15,
+	                            beginColumn |-> 1,
+	                            endLine |-> 17,
+	                            endColumn |-> 13,
+	                            module |-> "Alias" ] ],
+	                lvl |-> <<4, 4>> ] >> >> },
+		  state |->
+		      { << 1,
+		           [ x |-> 1,
+		             y |-> FALSE,
+		             a |-> 1,
+		             b |-> FALSE,
+		             anim |-> "e1: 1 e2: FALSE",
+		             te |-> TRUE,
+		             TLCGetAction |->
+		                 [ name |-> "UnnamedAction",
+		                   location |->
+		                       [ beginLine |-> 26,
+		                         beginColumn |-> 18,
+		                         endLine |-> 26,
+		                         endColumn |-> 26,
+		                         module |-> "Alias" ] ],
+		             lvl |-> <<1, 1>> ] >>,
+		        << 2,
+		           [ x |-> 2,
+		             y |-> TRUE,
+		             a |-> 1,
+		             b |-> FALSE,
+		             anim |-> "e1: 2 e2: TRUE",
+		             te |-> TRUE,
+		             TLCGetAction |->
+		                 [ name |-> "A",
+		                   location |->
+		                       [ beginLine |-> 15,
+		                         beginColumn |-> 1,
+		                         endLine |-> 17,
+		                         endColumn |-> 13,
+		                         module |-> "Alias" ] ],
+		             lvl |-> <<2, 2>> ] >>,
+		        << 3,
+		           [ x |-> 3,
+		             y |-> FALSE,
+		             a |-> 1,
+		             b |-> FALSE,
+		             anim |-> "e1: 3 e2: FALSE",
+		             te |-> TRUE,
+		             TLCGetAction |->
+		                 [ name |-> "A",
+		                   location |->
+		                       [ beginLine |-> 15,
+		                         beginColumn |-> 1,
+		                         endLine |-> 17,
+		                         endColumn |-> 13,
+		                         module |-> "Alias" ] ],
+		             lvl |-> <<3, 3>> ] >>,
+		        << 4,
+		           [ x |-> 4,
+		             y |-> TRUE,
+		             a |-> 0,
+		             b |-> TRUE,
+		             anim |-> "e1: 4 e2: TRUE",
+		             te |-> TRUE,
+		             TLCGetAction |->
+		                 [ name |-> "A",
+		                   location |->
+		                       [ beginLine |-> 15,
+		                         beginColumn |-> 1,
+		                         endLine |-> 17,
+		                         endColumn |-> 13,
+		                         module |-> "Alias" ] ],
+		             lvl |-> <<4, 4>> ] >> } ]
+  	   ELSE
+		[ action |->
+            { << << 1,
+                    [ x |-> 1,
+                      a |-> 1,
+                      b |-> FALSE,
+                      anim |-> "e1: 1 e2: FALSE",
+                      te |-> TRUE,
+                      lvl |-> <<1, 1>>,
+		                yy |-> FALSE ] >>,
+                [ name |-> "A",
+                  location |->
+                      [ beginLine |-> 15,
+                        beginColumn |-> 1,
+                        endLine |-> 17,
+                        endColumn |-> 13,
+                        module |-> "Alias" ] ],
+                << 2,
+                    [ x |-> 2,
+                      a |-> 1,
+                      b |-> FALSE,
+                      anim |-> "e1: 2 e2: TRUE",
+                      te |-> TRUE,
+                      lvl |-> <<2, 2>>,
+		                yy |-> TRUE ] >> >>,
+              << << 2,
+                    [ x |-> 2,
+                      a |-> 1,
+                      b |-> FALSE,
+                      anim |-> "e1: 2 e2: TRUE",
+                      te |-> TRUE,
+                      lvl |-> <<2, 2>>,
+		                yy |-> TRUE ] >>,
+                [ name |-> "A",
+                  location |->
+                      [ beginLine |-> 15,
+                        beginColumn |-> 1,
+                        endLine |-> 17,
+                        endColumn |-> 13,
+                        module |-> "Alias" ] ],
+                << 3,
+                    [ x |-> 3,
+                      a |-> 1,
+                      b |-> FALSE,
+                      anim |-> "e1: 3 e2: FALSE",
+                      te |-> TRUE,
+                      lvl |-> <<3, 3>>,
+		                yy |-> FALSE ] >> >>,
+              << << 3,
+                    [ x |-> 3,
+                      a |-> 1,
+                      b |-> FALSE,
+                      anim |-> "e1: 3 e2: FALSE",
+                      te |-> TRUE,
+                      lvl |-> <<3, 3>>,
+		                yy |-> FALSE ] >>,
+                [ name |-> "A",
+                  location |->
+                      [ beginLine |-> 15,
+                        beginColumn |-> 1,
+                        endLine |-> 17,
+                        endColumn |-> 13,
+                        module |-> "Alias" ] ],
+		           << 4,
+		              [ x |-> 4,
+		                a |-> 0,
+		                b |-> TRUE,
+		                anim |-> "e1: 4 e2: TRUE",
+		                te |-> TRUE,
+		                lvl |-> <<4, 4>>,
+		                yy |-> TRUE ] >> >> },
+	        state |->
+	            { << 1,
+	                [ x |-> 1,
+	                  a |-> 1,
+	                  b |-> FALSE,
+	                  anim |-> "e1: 1 e2: FALSE",
+	                  te |-> TRUE,
+	                  lvl |-> <<1, 1>>,
+		             yy |-> FALSE ] >>,
+	              << 2,
+	                [ x |-> 2,
+	                  a |-> 1,
+	                  b |-> FALSE,
+	                  anim |-> "e1: 2 e2: TRUE",
+	                  te |-> TRUE,
+	                  lvl |-> <<2, 2>>,
+		             yy |-> TRUE ] >>,
+	              << 3,
+	                [ x |-> 3,
+	                  a |-> 1,
+	                  b |-> FALSE,
+	                  anim |-> "e1: 3 e2: FALSE",
+	                  te |-> TRUE,
+	                  lvl |-> <<3, 3>>,
+		             yy |-> FALSE ] >>,
+		        << 4,
+		           [ x |-> 4,
+		             a |-> 0,
+		             b |-> TRUE,
+		             anim |-> "e1: 4 e2: TRUE",
+		             te |-> TRUE,
+		             lvl |-> <<4, 4>>,
+		             yy |-> TRUE ] >> } ]
+	
+PostConditionLasso ==
+  	/\ IF CounterExample.state = {} THEN TRUE ELSE CounterExample = 
+			[ action |->
+			      { << <<1, [x |-> 1, y |-> FALSE]>>,
+			           [ name |-> "A",
+			             location |->
+			                 [ beginLine |-> 15,
+			                   beginColumn |-> 1,
+			                   endLine |-> 17,
+			                   endColumn |-> 13,
+			                   module |-> "Alias" ] ],
+			           <<2, [x |-> 2, y |-> TRUE]>> >>,
+			        << <<2, [x |-> 2, y |-> TRUE]>>,
+			           [ name |-> "A",
+			             location |->
+			                 [ beginLine |-> 15,
+			                   beginColumn |-> 1,
+			                   endLine |-> 17,
+			                   endColumn |-> 13,
+			                   module |-> "Alias" ] ],
+			           <<3, [x |-> 3, y |-> FALSE]>> >>,
+			        << <<3, [x |-> 3, y |-> FALSE]>>,
+			           [ name |-> "A",
+			             location |->
+			                 [ beginLine |-> 15,
+			                   beginColumn |-> 1,
+			                   endLine |-> 17,
+			                   endColumn |-> 13,
+			                   module |-> "Alias" ] ],
+			           <<4, [x |-> 4, y |-> TRUE]>> >>,
+			        << <<4, [x |-> 4, y |-> TRUE]>>,
+			           [ name |-> "B",
+			             location |->
+			                 [ beginLine |-> 20,
+			                   beginColumn |-> 1,
+			                   endLine |-> 22,
+			                   endColumn |-> 9,
+			                   module |-> "Alias" ] ],
+			           <<1, [x |-> 1, y |-> FALSE]>> >> },
+			  state |->
+			      { <<1, [x |-> 1, y |-> FALSE]>>,
+			        <<2, [x |-> 2, y |-> TRUE]>>,
+			        <<3, [x |-> 3, y |-> FALSE]>>,
+			        <<4, [x |-> 4, y |-> TRUE]>> } ]
+
+Tautology == (vars = vars) ~> (vars = vars)
+
+PostConditionStuttering ==
+  	/\ IF CounterExample.state = {} THEN TRUE ELSE CounterExample = 
+			[ action |->
+			      { << <<1, [x |-> 1, y |-> FALSE]>>,
+			           [ name |-> "UnnamedAction",
+			             location |->
+			                 [ beginLine |-> 26,
+			                   beginColumn |-> 18,
+			                   endLine |-> 26,
+			                   endColumn |-> 26,
+			                   module |-> "Alias" ] ],
+			           <<1, [x |-> 1, y |-> FALSE]>> >> },
+			  state |->
+			      { <<1, [x |-> 1, y |-> FALSE]>> } ]
 
 =======================
+
+---- CONFIG Alias ----
+SPECIFICATION FairSpec
+INVARIANT Inv
+ALIAS Alias
+POSTCONDITION PostCondition
+======================
+
+
 \* FairSpec => []Inv
 Error: Invariant Inv is violated.
 Error: The behavior up to this point is:

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2025, Oracle and/or its affiliates.
 // Last modified on Tue 13 May 2008 at  5:13:46 PST by lamport
 
 /***************************************************************************
@@ -27,7 +28,10 @@ import java.io.PrintWriter;
 import java.net.URI;
 import java.nio.file.Path;
 
+import tla2sany.output.LogLevel;
+import tla2sany.output.SanyOutput;
 import tla2sany.semantic.AbortException;
+import tla2sany.semantic.ErrorCode;
 import tla2sany.semantic.Errors;
 import tla2sany.st.Location;
 import tla2sany.st.ParseTree;
@@ -37,8 +41,6 @@ import util.FileUtil;
 import util.FilenameToStream.TLAFile;
 import util.MonolithSpecExtractor;
 import util.NamedInputStream;
-import util.TLAConstants;
-import util.TLAFlightRecorder;
 import util.ToolIO;
 
 /**
@@ -112,13 +114,13 @@ public class ParseUnit {
 
   public final ModulePointer getRootModule()  { return rootModule; }
 
-  final        Vector        getExtendees()   { return parseUnitRelatives.extendees; }
+  final        Vector<ParseUnit> getExtendees()   { return parseUnitRelatives.extendees; }
 
-  final        Vector        getExtendedBy()  { return parseUnitRelatives.extendedBy; }
+  final        Vector<ParseUnit> getExtendedBy()  { return parseUnitRelatives.extendedBy; }
 
-  final        Vector        getInstancees()  { return parseUnitRelatives.instancees; }
+  final        Vector<ParseUnit> getInstancees()  { return parseUnitRelatives.instancees; }
              
-  final        Vector        getInstancedBy() { return parseUnitRelatives.instancedBy; }
+  final        Vector<ParseUnit> getInstancedBy() { return parseUnitRelatives.instancedBy; }
 
   // Add-methods
   final        void          addExtendee(ParseUnit pu)    { parseUnitRelatives.extendees.addElement(pu); }
@@ -147,14 +149,14 @@ public class ParseUnit {
     return module.getRelatives().outerModule;
   }
 
-  final Vector getPeers(ModulePointer module) {
+  final Vector<ModulePointer> getPeers(ModulePointer module) {
     if ( module.getRelatives().outerModule != null ) {
       return module.getRelatives().outerModule.getRelatives().directInnerModules;
     }
     return null;
   }
 
-  private final void writeParseTreeToFile(boolean file, Errors errors) throws AbortException {
+  private final void writeParseTreeToFile(boolean file, Errors errors, SanyOutput out) throws AbortException {
       // Construct the name with a .jcg extension (Jean-Charles Gregoire)
       PrintWriter pw;
       if (file) 
@@ -191,7 +193,7 @@ public class ParseUnit {
           // errors.addAbort("Error: Failed to open output file " + sinkName +
           //        "\n" + e.getMessage());        }
       } else {
-          pw = new PrintWriter(ToolIO.out);
+          pw = new PrintWriter(out.getStream(LogLevel.DEBUG));
           SyntaxTreePrinter.print( parseTree, pw );
           pw.flush();
       }
@@ -220,8 +222,13 @@ public class ParseUnit {
     // toolbox.util.AdapterFactory.locationToRegion.)  
     if (!mName.equals(fName)) {
     //  was:    if (!mName.equalsIgnoreCase(fName)) {
-      errors.addAbort("File name '" + fName + "' does not match the name '" +
-		      mName + "' of the top level module it contains.");
+      throw errors.addMessage(
+          ErrorCode.MODULE_NAME_DIFFERENT_FROM_FILE_NAME,
+          Location.nullLoc,
+          "File name '%s' does not match the name '%s' of the top level module it contains.",
+          fName,
+          mName
+      );
     }
   }
 
@@ -234,7 +241,7 @@ public class ParseUnit {
      * We receive `rootParseUnit` so we are able to find the file location for a 
      * module part of a monolith spec. 
      */
-    public final void parseFile(Errors errors, boolean firstCall, String name, ParseUnit rootParseUnit) throws AbortException
+    public final void parseFile(Errors errors, boolean firstCall, String name, ParseUnit rootParseUnit, SanyOutput out) throws AbortException
     {
         // Has it already been parsed since last modified? If yes, then no need to parse again
         if (parseStamp > nis.sourceFile().lastModified())
@@ -245,7 +252,12 @@ public class ParseUnit {
         // We ignore that possibility.
         if (!nis.sourceFile().exists())
         {
-            errors.addAbort("Error: source file '" + nis.getName() + "' has apparently been deleted.");
+            throw errors.addMessage(
+                ErrorCode.INTERNAL_ERROR,
+                Location.nullLoc,
+                "Error: source file '%s' has apparently been deleted.",
+                nis.getName()
+            );
         }
 
         // Print user feedback
@@ -260,15 +272,10 @@ public class ParseUnit {
 			absoluteResolvedPath = nis.sourceFile().toPath();
 		}
         /***********************************************************************
-        * This is a bug.  The higher-level parsing methods have a PrintStream  *
-        * argument to which such output gets written.  That argument should    *
-        * have been passed down to this method.  (LL: 11 Mar 08)               *
-        *                                                                      *
         * The following statement modified by LL on 13 Mar 08 to produce       *
         * more useful output for the GUI.                                      *
         ***********************************************************************/
-        if (ToolIO.getMode() == ToolIO.SYSTEM)
-        {            
+        if (ToolIO.getMode() == ToolIO.SYSTEM) {
             // If `resolver.getLibraryPath` returns `null` or the file is not an instance of TLAFile
             // (and as we didn't have errors in previous steps, the module
             // really exists somewhere), then we assume that this file is part of a monolith file.
@@ -292,16 +299,17 @@ public class ParseUnit {
                     }
                 }
             }
-			      ToolIO.out.println(TLAFlightRecorder.message(String.format("%s %s%s", TLAConstants.LoggingAtoms.PARSING_FILE, absoluteResolvedPath, originalFilePath)));            
+
+            out.log(LogLevel.INFO, "Parsing file %s%s", absoluteResolvedPath, originalFilePath);
         } else {
-            ToolIO.out.println(TLAFlightRecorder.message(String.format("Parsing module %s in file %s", nis.getModuleName(), absoluteResolvedPath)));
+            out.log(LogLevel.INFO, "Parsing module %s in file %s", nis.getModuleName(), absoluteResolvedPath);
         }
 
         boolean parseSuccess; 
         try 
         {
             // create parser object
-            parseTree = new tla2sany.parser.TLAplusParser(nis);
+            parseTree = new tla2sany.parser.TLAplusParser(out, nis);
 
             // Here is the one true REAL call to the parseTree.parse() for a file;
             // The root node of the parse tree is left in parseTree.
@@ -328,9 +336,18 @@ public class ParseUnit {
         if (!parseSuccess)
         { // if parsing the contents of "nis" failed...
             // create the abort and throw the exception
-            errors.addAbort(Location.moduleLocation(nis.getModuleName()), "Could not parse module "
-                    + nis.getModuleName() + " from file " + nis.getName(), true);
+            throw errors.addMessage(
+                ErrorCode.INTERNAL_ERROR,
+                Location.moduleLocation(nis.getModuleName()),
+                "Could not parse module %s from file %s",
+                nis.getModuleName(),
+                nis.getName()
+            );
         }
+            
+        final TreeNode rootNode = parseTree.rootNode();
+    	rootNode.setLevel(0);
+    	rootNode.setParent();
 
         // if the is the very first time parseFile() is called
         if (firstCall)
@@ -344,22 +361,16 @@ public class ParseUnit {
         // Determine which modules extend or include which others
         determineModuleRelationships(rootModule, /* parent */null);
 
-        /*
-        // Debugging
-        ToolIO.err.println("ModuleRelationships for ParseUnit " + this.getName() + "\n" +  
-                           spec.getModuleRelationships().toString() ); 
-        */
-
         // Make sure file contains module of the same name
         verifyEquivalenceOfFileAndModuleNames(errors);
 
         // Use system property to decide whether to "print" the parse tree to a file
         if (System.getProperty("TLA-Print", "off").equals("file"))
         {
-            writeParseTreeToFile(true, errors);
+            writeParseTreeToFile(true, errors, out);
         } else if (System.getProperty("TLA-Print", "off").equals("on"))
         {
-            writeParseTreeToFile(false, errors);
+            writeParseTreeToFile(false, errors, out);
         }
     }
 
@@ -379,11 +390,11 @@ public class ParseUnit {
     }
 
     ModuleContext currentContext = getContext(currentModule);
-    Vector        extendeeNames  = otherModule.getNamesOfModulesExtended();
+    final Vector<String> extendeeNames  = otherModule.getNamesOfModulesExtended();
 
     // For all modules extended by otherModule
     for (int i = 0; i < extendeeNames.size(); i++) {
-      String        extendeeName = (String)extendeeNames.elementAt(i);
+      String        extendeeName = extendeeNames.elementAt(i);
       ModulePointer extendeeResolvant = currentContext.resolve(extendeeName);
 
       // if extendeeName is resolved in currentContext, then
@@ -391,9 +402,9 @@ public class ParseUnit {
       // recursively add to currentContext all of the inner modules in
       // modules extended by resolvant
       if ( extendeeResolvant != null ) {
-        Vector directInnerModules = extendeeResolvant.getDirectInnerModules();
+        Vector<ModulePointer> directInnerModules = extendeeResolvant.getDirectInnerModules();
         for (int j = 0; j < directInnerModules.size(); j++) {
-          ModulePointer upperInnerMod = (ModulePointer)directInnerModules.elementAt(j);
+          ModulePointer upperInnerMod = directInnerModules.elementAt(j);
           currentContext.bindIfNotBound(upperInnerMod.getName(), upperInnerMod);
           handleExtensions(currentModule,extendeeResolvant); // recursive call
 	}
@@ -441,10 +452,10 @@ public class ParseUnit {
       // etc. at point where it is defined
       currentContext.union(getParent(ancestorModule).getContext());
 
-      Vector peers = getPeers(ancestorModule);
+      final Vector<ModulePointer> peers = getPeers(ancestorModule);
       // All peers defined so far are in the currentContext
       for (int i = 0; i < peers.size() - 1; i++) {
-        ModulePointer nextPeer = (ModulePointer)peers.elementAt(i);
+        ModulePointer nextPeer = peers.elementAt(i);
         currentContext.bindIfNotBound(nextPeer.getName(), nextPeer);
       }
       ancestorModule = getParent(ancestorModule);
@@ -609,6 +620,7 @@ public class ParseUnit {
   * modified accordingly.                                                  *
   * @deprecated not used (no local references)
   *************************************************************************/
+  @Deprecated
   private void getInstanceInLet(TreeNode treeNode, ModuleRelatives currentRelatives) {
     TreeNode[] children = treeNode.heirs();  
 

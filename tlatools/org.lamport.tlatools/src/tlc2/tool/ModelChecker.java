@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2025, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Wed  4 Jul 2007 at 17:46:34 PST by lamport
 //      modified on Fri Jan 18 11:33:51 PST 2002 by yuanyu
@@ -14,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
+import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.OpDeclNode;
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -24,17 +26,16 @@ import tlc2.tool.fp.FPSetConfiguration;
 import tlc2.tool.fp.FPSetFactory;
 import tlc2.tool.impl.CallStackTool;
 import tlc2.tool.liveness.LiveCheck;
-import tlc2.tool.queue.DiskByteArrayQueue;
-import tlc2.tool.queue.DiskStateQueue;
 import tlc2.tool.queue.IStateQueue;
 import tlc2.util.IStateWriter;
 import tlc2.util.SetOfStates;
 import tlc2.util.statistics.BucketStatistics;
+import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.CounterExample;
 import util.Assert;
 import util.DebugPrinter;
 import util.FileUtil;
 import util.FilenameToStream;
-import util.TLAFlightRecorder;
 import util.UniqueString;
 
 /** 
@@ -48,11 +49,17 @@ import util.UniqueString;
 public class ModelChecker extends AbstractChecker
 {
 
-	protected static final boolean coverage = TLCGlobals.isCoverageEnabled();
+	protected static final boolean ActionCoverage = TLCGlobals.Coverage.isActionEnabled();
 	/**
 	 * If the state/ dir should be cleaned up after a successful model run
 	 */
 	public static final boolean VETO_CLEANUP = Boolean.getBoolean(ModelChecker.class.getName() + ".vetoCleanup");
+
+	/**
+	 * Versioned sidecar written next to the other checkpoint files. Legacy
+	 * checkpoints simply do not have this file.
+	 */
+	private final CheckpointSettings checkpointSettings;
 
 	private long numberOfInitialStates;
     public FPSet theFPSet; // the set of reachable states (SZ: note the type)
@@ -80,7 +87,8 @@ public class ModelChecker extends AbstractChecker
         this.workers = new Worker[TLCGlobals.getNumWorkers()];
         for (int i = 0; i < this.workers.length; i++)
         {
-            this.workers[i] = this.trace.addWorker(new Worker(i, this, this.metadir, this.tool.getRootName()));
+			this.workers[i] = this.trace.addWorker(
+					new Worker(i, this, i == 0 ? tool : tool.noDebug(), this.metadir, this.tool.getRootName()));
         }
     }
     
@@ -93,7 +101,8 @@ public class ModelChecker extends AbstractChecker
         this.workers = new Worker[TLCGlobals.getNumWorkers()];
         for (int i = 0; i < this.workers.length; i++)
         {
-            this.workers[i] = this.trace.addWorker(new Worker(i, this, this.metadir, this.tool.getRootName()));
+			this.workers[i] = this.trace.addWorker(
+					new Worker(i, this, i == 0 ? tool : tool.noDebug(), this.metadir, this.tool.getRootName()));
         }
     }
     
@@ -108,13 +117,12 @@ public class ModelChecker extends AbstractChecker
         // call the abstract constructor
         super(tool, metadir, stateWriter, deadlock, fromChkpt, startTime);
 
-		this.theStateQueue = useByteArrayQueue()
-				? new DiskByteArrayQueue(this.metadir)
-				: new DiskStateQueue(this.metadir);
-        // this.theStateQueue = new MemStateQueue(this.metadir);
+        this.theStateQueue = IStateQueue.get(this.metadir);
 
         // Finally, initialize the trace file:
         this.trace = new ConcurrentTLCTrace(this.metadir, this.tool.getRootName(), this.tool);
+
+        this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers());
     }
 
     /**
@@ -153,12 +161,26 @@ public class ModelChecker extends AbstractChecker
                 if (result != EC.NO_ERROR)
                 {
                     report("exiting, because init failed");
+                    if (this.errState != null) {
+                        tool.checkPostConditionWithCounterExample(new CounterExample(errState));
+                    } else {
+                        tool.checkPostCondition();
+                    }
                     return result;
                 }
             } catch (Throwable e)
             {
                 report("exception in init");
                 report(e);
+                // Call-stack replay below is diagnostic only.  It can complete without
+                // reproducing the exception when the first pass has already recorded the
+                // initial state (for example, before liveness evaluation fails).  Retain
+                // the original error code as the fallback when replay succeeds.
+                if (e instanceof Assert.TLCRuntimeException) {
+                    result = ((Assert.TLCRuntimeException) e).errorCode;
+                } else {
+                    result = EC.GENERAL;
+                }
                 // Initial state computation fails with an exception:
                 String msg = e.getMessage();
                 /**
@@ -257,7 +279,7 @@ public class ModelChecker extends AbstractChecker
                             MP.format(this.theStateQueue.size()) });
                 	
                     report("checking liveness");
-                    result = liveCheck.finalCheck(tool.getLiveness());
+                    result = liveCheck.finalCheck(tool.noDebug());
                     report("liveness check complete");
                     if (result != EC.NO_ERROR)
                     {
@@ -267,7 +289,13 @@ public class ModelChecker extends AbstractChecker
                 }
 
                 // We get here because the checking has been completed.
-                result = EC.NO_ERROR;
+                
+                // Check the postcondition.
+                result = tool.checkPostCondition();
+                if (result != EC.NO_ERROR) {
+                	return result;
+                }
+
                 reportSuccess(this.theFPSet, getStatesGenerated());
             } else if (this.keepCallStack)
             {
@@ -279,7 +307,7 @@ public class ModelChecker extends AbstractChecker
 					// to rewrite the trace file but to reconstruct actual states referenced by
 					// their fingerprints in the trace.
 					this.doNext(cTool, this.predErrState, this.checkLiveness ? new SetOfStates() : null,
-							new Worker(4223, this, this.metadir, tool.getRootName()));
+							new Worker(4223, this, tool, this.metadir, tool.getRootName()));
                 } catch (FingerprintException e)
                 {
 					result = MP.printError(EC.TLC_FINGERPRINT_EXCEPTION, new String[] {
@@ -461,7 +489,7 @@ public class ModelChecker extends AbstractChecker
 		final long fp = succState.fingerPrint();
 		final boolean seen = this.theFPSet.put(fp);
 		// Write out succState when needed:
-		this.allStateWriter.writeState(curState, succState, !seen, action);
+		this.allStateWriter.writeState(curState, succState, seen ? IStateWriter.IsSeen : IStateWriter.IsUnseen, action);
 		if (!seen)
 		{
 			// Write succState to trace only if it satisfies the
@@ -473,7 +501,7 @@ public class ModelChecker extends AbstractChecker
 		    // be in the trace in case either invariant or implied action
 		    // checks want to print the trace. 
 			worker.writeState(curState, fp, succState);
-			if (coverage) {
+			if (ActionCoverage) {
 				action.cm.incSecondary();
 			}
 		}
@@ -559,9 +587,7 @@ public class ModelChecker extends AbstractChecker
 		    	} else {
 		    		MP.printError(ec, param);
 		    	}
-				this.trace.printTrace(curState, succState);
-				this.theStateQueue.finishAll();
-				this.notify();
+				printTraceAndStop(curState, succState);
 			}
 		}
 		return true;
@@ -585,9 +611,7 @@ public class ModelChecker extends AbstractChecker
 									unassigned.stream().map(n -> n.getName().toString())
 											.collect(Collectors.joining(", ")) });
 				}
-				this.trace.printTrace(curState, succState);
-				this.theStateQueue.finishAll();
-				this.notify();
+				printTraceAndStop(curState, succState);
 			}
 			return true;
 		}
@@ -599,9 +623,7 @@ public class ModelChecker extends AbstractChecker
 		    if (this.setErrState(curState, succState, true, ec))
 		    {
 				MP.printError(ec, new String[] { param, (e.getMessage() == null) ? e.toString() : e.getMessage() });
-				this.trace.printTrace(curState, succState);
-				this.theStateQueue.finishAll();
-				this.notify();
+				printTraceAndStop(curState, succState);
 			}
 			throw e;
 		}
@@ -656,10 +678,24 @@ public class ModelChecker extends AbstractChecker
 						MP.printError(ec, e);
 					}
 		        }
-				this.trace.printTrace(curState, succState);
-				this.theStateQueue.finishAll();
-				this.notify();
+				printTraceAndStop(curState, succState);
 			}
+		}
+	}
+
+	/**
+	 * Prints the trace of the error that was just reported and stops the workers. If
+	 * printing throws, the exception is reported here: the error state is already set,
+	 * so the worker would drop it and keep checking.
+	 */
+	private void printTraceAndStop(final TLCState curState, final TLCState succState) {
+		try {
+			this.trace.printTrace(curState, succState);
+		} catch (final Throwable e) {
+			MP.printError(EC.GENERAL, e);
+		} finally {
+			this.theStateQueue.finishAll();
+			this.notify();
 		}
 	}
 
@@ -676,7 +712,8 @@ public class ModelChecker extends AbstractChecker
 		// internally diffs the time expired since its last invocation which is
 		// only milliseconds here when called twice.
 		final boolean createCheckPoint = TLCGlobals.doCheckPoint();
-		if ((!this.checkLiveness || runtimeRatio > TLCGlobals.livenessRatio || !liveCheck.doLiveCheck()) && !forceLiveCheck && !createCheckPoint) {
+		final ExprNode periodic = tool.getSpecProcessor().getPeriodic();
+		if ((!this.checkLiveness || runtimeRatio > TLCGlobals.livenessRatio || !liveCheck.doLiveCheck()) && !forceLiveCheck && !createCheckPoint && periodic == null) {
 			updateRuntimeRatio(0L);
 			
 			// Do not suspend the state queue if neither check-pointing nor
@@ -693,7 +730,7 @@ public class ModelChecker extends AbstractChecker
             if (this.checkLiveness && (runtimeRatio < TLCGlobals.livenessRatio || forceLiveCheck))
             {
 				final long preLivenessChecking = System.currentTimeMillis();
-				final int result = liveCheck.check(tool.getLiveness(), forceLiveCheck);
+				final int result = liveCheck.check(tool.noDebug(), forceLiveCheck);
                 if (result != EC.NO_ERROR)
                 {
                     return result;
@@ -702,6 +739,10 @@ public class ModelChecker extends AbstractChecker
                 updateRuntimeRatio(System.currentTimeMillis() - preLivenessChecking);
             } else if (runtimeRatio > TLCGlobals.livenessRatio) {
             	updateRuntimeRatio(0L);
+            }
+            
+            if (periodic != null && BoolValue.ValFalse.equals(tool.noDebug().eval(periodic))) {
+       			return EC.TLC_ASSUMPTION_FALSE;
             }
 
             if (createCheckPoint) {
@@ -721,12 +762,17 @@ public class ModelChecker extends AbstractChecker
 		this.theStateQueue.beginChkpt();
 		this.trace.beginChkpt();
 		this.theFPSet.beginChkpt();
-		this.theStateQueue.resumeAll();
 		UniqueString.internTbl.beginChkpt(this.metadir);
 		if (this.checkLiveness)
 		{
 			liveCheck.beginChkpt();
 		}
+		// Settings are fixed for the run, but they still follow begin/commit so a
+		// partial write stays in the temporary file and is not recovered.
+		this.checkpointSettings.beginChkpt();
+		// Resume the workers' state-space exploration, which potentially mutates
+		// the intern table and liveness graph.
+		this.theStateQueue.resumeAll();
 		// commit checkpoint:
 		this.theStateQueue.commitChkpt();
 		this.trace.commitChkpt();
@@ -736,6 +782,7 @@ public class ModelChecker extends AbstractChecker
 		{
 			liveCheck.commitChkpt();
 		}
+		this.checkpointSettings.commitChkpt();
     	MP.printMessage(EC.TLC_CHECKPOINT_END);
 	}
 
@@ -786,6 +833,10 @@ public class ModelChecker extends AbstractChecker
         {
             // We recover from previous checkpoint.
             MP.printMessage(EC.TLC_CHECKPOINT_RECOVER_START, this.fromChkpt);
+            // Warn before trace, queue, or fingerprint restoration. A later
+            // recovery failure (for example a different worker layout) must not
+            // hide the fact that the requested settings do not match.
+            this.checkpointSettings.recover();
             this.trace.recover();
             this.theStateQueue.recover();
             this.theFPSet.recover(this.trace);
@@ -907,9 +958,6 @@ public class ModelChecker extends AbstractChecker
                 MP.format(this.theStateQueue.size()),
                 MP.format(statesPerMinute),
                 MP.format(distinctStatesPerMinute) });
-		
-		TLAFlightRecorder.progress(isFinal, this.trace.getLevelForReporting(), l, fpSetSize, this.theStateQueue.size(),
-				statesPerMinute, distinctStatesPerMinute);
     }
 
     public static final void reportSuccess(final FPSet anFpSet, final long numOfGenStates) throws IOException
@@ -997,16 +1045,6 @@ public class ModelChecker extends AbstractChecker
     {
         DebugPrinter.print(e);
     }
-    
-	private static boolean useByteArrayQueue() {
-		return Boolean.getBoolean(ModelChecker.class.getName() + ".BAQueue");
-	}
-
-	public static String getStateQueueName() {
-		// Ideally, this wouldn't hard-code the simple name of the classes but we don't
-		// have access to the class file yet.
-		return useByteArrayQueue() ? "DiskByteArrayQueue" : "DiskStateQueue";
-	}
 
 	/* (non-Javadoc)
 	 * @see tlc2.tool.AbstractChecker#getStatesGenerated()
@@ -1019,6 +1057,14 @@ public class ModelChecker extends AbstractChecker
 		}
     	return sum;
     }
+	
+	/* (non-Javadoc)
+	 * @see tlc2.tool.AbstractChecker#getInitialStatesGenerated()
+	 */
+	@Override
+	public long getInitialStatesGenerated() {
+		return numberOfInitialStates;
+	}
 
 	/* (non-Javadoc)
 	 * @see tlc2.tool.AbstractChecker#getProgress()
@@ -1059,6 +1105,10 @@ public class ModelChecker extends AbstractChecker
 		}
 	}
 
+	/**
+	 * PostCondition:
+	 *      IF IsInitial(s) THEN s \in Range(Trace) ELSE s \notin Range(Trace)
+	 */
 	@Override
 	public TLCStateInfo[] getTraceInfo(TLCState s) throws IOException {
 		return trace.getTrace(s);
@@ -1160,7 +1210,7 @@ public class ModelChecker extends AbstractChecker
 
 						// build behavior graph for liveness checking
 						if (checkLiveness) {
-							liveCheck.addInitState(tool.getLiveness(), curState, fp);
+							liveCheck.addInitState(tool.noDebug(), curState, fp);
 						}
 					}
 				}
@@ -1171,7 +1221,7 @@ public class ModelChecker extends AbstractChecker
 						if (!tool.isValid(tool.getInvariants()[j], curState)) {
 							// We get here because of invariant violation:
 							MP.printError(EC.TLC_INVARIANT_VIOLATED_INITIAL,
-									new String[] { tool.getInvNames()[j].toString(), curState.toString() });
+									new String[] { tool.getInvNames()[j].toString(), tool.evalAlias(curState, curState).toString() });
 							if (!TLCGlobals.continuation) {
 								this.errState = curState;
 								returnValue = EC.TLC_INVARIANT_VIOLATED_INITIAL;
@@ -1183,7 +1233,7 @@ public class ModelChecker extends AbstractChecker
 						if (!tool.isValid(tool.getImpliedInits()[j], curState)) {
 							// We get here because of implied-inits violation:
 							MP.printError(EC.TLC_PROPERTY_VIOLATED_INITIAL,
-									new String[] { tool.getImpliedInitNames()[j], curState.toString() });
+									new String[] { tool.getImpliedInitNames()[j], tool.evalAlias(curState, curState).toString() });
 							this.errState = curState;
 							returnValue = EC.TLC_PROPERTY_VIOLATED_INITIAL;
 							throw new InvariantViolatedException();

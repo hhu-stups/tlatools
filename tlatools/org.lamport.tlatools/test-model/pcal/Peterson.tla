@@ -1,5 +1,5 @@
 ------------------------------ MODULE Peterson ------------------------------ 
-
+EXTENDS TLC
 (***************************************************************************)
 (* This specification describes Peterson's algorithm.  It is a modification *)
 (* modification of one found on Wikipedia, written in terms of a single    *)
@@ -36,10 +36,10 @@ Here is the algorithm in +Cal (using the C syntax):
 (* assumes weak fairness of the next-state actions of both processes.      *)
 (* This fairness assumption is discussed below.                            *)
 (***************************************************************************)
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-9255d446219a56b97b6d3847e8a2c94c
-VARIABLES flag, turn, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "4b877bed" /\ chksum(tla) = "73a91bdf")
+VARIABLES pc, flag, turn
 
-vars == << flag, turn, pc >>
+vars == << pc, flag, turn >>
 
 ProcSet == ({0,1})
 
@@ -86,7 +86,7 @@ Next == (\E self \in {0,1}: proc(self))
 
 Spec == Init /\ [][Next]_vars
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-3c75243f0ddf7b933ebf70f115d692f3
+\* END TRANSLATION
 
 (***************************************************************************)
 (* Here is the invariant property that the algorithm should satisfy.  It   *)
@@ -129,6 +129,15 @@ FairSpec == /\ Init
 DeadlockFree == \A i \in {0,1} : (pc[i] = "a1") ~> (pc[i] = "cs") 
 
 -----------------------------------------------------------------------------
+BothTrying == pc[0] \in {"a2","a3"} /\ pc[1] \in {"a2","a3"}
+
+EnterCS == \E i \in {0,1}: pc[i] # "cs" /\ pc'[i] = "cs"
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["BothTrying"] = 16
+       /\ p["EnterCS"] = 6
+
 (***************************************************************************)
 (* To prove mutual exclusion, we find an inductive invariant Inv that is   *)
 (* true initially and implies mutual exclusion.  In other words, we must   *)

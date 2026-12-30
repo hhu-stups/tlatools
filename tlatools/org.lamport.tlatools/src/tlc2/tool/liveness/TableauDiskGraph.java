@@ -27,6 +27,7 @@
 package tlc2.tool.liveness;
 
 import java.io.IOException;
+import java.util.Map;
 
 import tlc2.output.EC;
 import tlc2.output.MP;
@@ -47,6 +48,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	}
 	
 	public final long getPtr(long fp, int tidx) {
+		assert tidx >= 0;
 		return this.nodePtrTbl.get(fp, tidx);
 	}
 	
@@ -89,7 +91,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @see TableauDiskGraph#isDone(long)
 	 * @see TableauDiskGraph#getNodesByLoc(int)
 	 */
-	public final int setDone(final long fp) {
+	public int setDone(final long fp) {
 		return this.nodePtrTbl.setDone(fp);
 	}
 	
@@ -101,8 +103,9 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @see TableauDiskGraph#isDone(long)
 	 * @see TableauDiskGraph#setDone(long)
 	 */
-	public final void recordNode(final long fp, final int tidx) {
-		this.nodePtrTbl.put(fp, tidx, TableauNodePtrTable.UNDONE);
+	public void recordNode(final long fp, final int tidx) {
+		assert tidx >= 0;
+		this.nodePtrTbl.put(fp, tidx);
 	}
 
 	/**
@@ -152,6 +155,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @throws IOException
 	 */
 	public final GraphNode getNode(long fp, int tidx) throws IOException {
+		assert tidx >= 0;
 		long ptr = this.nodePtrTbl.get(fp, tidx);
 		if (ptr < 0) {
 			return new GraphNode(fp, tidx);
@@ -167,6 +171,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @see tlc2.tool.liveness.AbstractDiskGraph#getLink(long, int)
 	 */
 	public long getLink(long state, int tidx) {
+		assert tidx >= 0;
 		return this.nodePtrTbl.get(state, tidx);
 	}
 
@@ -174,6 +179,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @see tlc2.tool.liveness.AbstractDiskGraph#putLink(long, int, long)
 	 */
 	public long putLink(long state, int tidx, long link) {
+		assert tidx >= 0;
 		assert MAX_PTR <= link && link < MAX_LINK; 
 		int[] node = this.nodePtrTbl.getNodes(state);
 		int cloc = this.nodePtrTbl.getIdx(node, tidx);
@@ -189,6 +195,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	 * @see tlc2.tool.liveness.AbstractDiskGraph#setMaxLink(long, int)
 	 */
 	public void setMaxLink(long state, int tidx) {
+		assert tidx >= 0;
 		this.nodePtrTbl.put(state, tidx, MAX_LINK);
 	}
 
@@ -267,7 +274,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.AbstractDiskGraph#toDotViz(tlc2.tool.liveness.OrderOfSolution)
 	 */
-	public final String toDotViz(final OrderOfSolution oos) {
+	public final String toDotViz(final OrderOfSolution oos, final Map<Long, String> labels) {
 		final int slen = oos.getCheckState().length;
 		final int alen = oos.getCheckAction().length;
 
@@ -286,6 +293,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 			sb.append("nodesep = 0.7\n");
 			sb.append("rankdir=LR;\n"); // Left to right rather than top to bottom
 			sb.append(toDotVizLegend(oos));
+			sb.append(nodePtrTbl.toDotViz());
 			sb.append("subgraph cluster_graph {\n"); 
 	        sb.append("color=\"white\";\n"); // no border.
 			//TODO Reading the file front to end potentially yields node duplicates in the output. Better to create a (temporary) nodeptrtable and traverse it instead.
@@ -298,7 +306,7 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 				int tidx = nodePtrRAF.readInt();
 				long loc = nodePtrRAF.readLongNat();
 				GraphNode gnode = this.getNode(fp, tidx, loc);
-				sb.append(gnode.toDotViz(isInitState(gnode), true, slen, alen));
+				sb.append(gnode.toDotViz(isInitState(gnode), true, slen, alen, oos, labels));
 			}
 			sb.append("}}");
 			this.nodeRAF.seek(nodePtr);

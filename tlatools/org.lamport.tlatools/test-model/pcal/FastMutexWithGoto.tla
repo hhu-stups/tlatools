@@ -44,10 +44,10 @@ end algorithm
 
 ***********************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-765a4c9fba722b8f4115732919fba3a0
-VARIABLES x, y, b, pc, j
+\* BEGIN TRANSLATION (chksum(pcal) = "1004f339" /\ chksum(tla) = "f4730f26")
+VARIABLES pc, x, y, b, j
 
-vars == << x, y, b, pc, j >>
+vars == << pc, x, y, b, j >>
 
 ProcSet == (1..N)
 
@@ -151,7 +151,7 @@ Next == (\E self \in 1..N: Proc(self))
 
 Spec == Init /\ [][Next]_vars
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-556f4fffd8fac96ddb09d8c9c984f878
+\* END TRANSLATION
 
 inCS(i) ==  (pc[i] = "cs") 
 

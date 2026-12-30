@@ -29,14 +29,18 @@ package tlc2.util;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import java.util.function.BiPredicate;
+
 import org.junit.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.semantic.AbortException;
+import tla2sany.semantic.Errors;
 import tla2sany.semantic.ModuleNode;
 import tla2sany.semantic.OpApplNode;
+import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
 import tla2sany.xml.SymbolContext;
 import util.UniqueString;
@@ -184,11 +188,11 @@ public class ContextTest {
 			return false;
 		}
 		
-		public boolean match(OpApplNode test, ModuleNode mn) throws AbortException {
+		public boolean match(OpApplNode test, ModuleNode mn, Errors errors) throws AbortException {
 			return false;
 		}
 
-		protected Element getSymbolElement(Document doc, SymbolContext context) {
+		protected Element getSymbolElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
 			return null;
 		}
 

@@ -54,10 +54,10 @@ end algorithm
 
 ***********************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-fcd66548d87762ce6cd61f8b60ad89ec
-VARIABLES x, timer, pc, firstTime
+\* BEGIN TRANSLATION (chksum(pcal) = "36cd5b05" /\ chksum(tla) = "6f1c46e")
+VARIABLES pc, x, timer, firstTime
 
-vars == << x, timer, pc, firstTime >>
+vars == << pc, x, timer, firstTime >>
 
 ProcSet == (1..N) \cup {0}
 
@@ -127,11 +127,21 @@ Spec == /\ Init /\ [][Next]_vars
         /\ \A self \in 1..N : WF_vars(Proc(self))
         /\ WF_vars(Tick)
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-d8d38bac35efc64e68e3d99ac06a0837
+\* END TRANSLATION
 
 inCS(i) ==  pc[i] = "cs"
 
 Invariant == \A i, k \in 1..N : (i # k) => ~ (inCS(i) /\ inCS(k))
 
 Liveness == []<> \E i \in 1..N : inCS(i)
+
+SomeInCS == \E i \in 1..N : inCS(i)
+
+ClaimLock == \E i \in 1..N : pc[i] = "d" /\ x' = i
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["SomeInCS"] = 147
+       /\ p["ClaimLock"] = 609
+
 =============================================================================

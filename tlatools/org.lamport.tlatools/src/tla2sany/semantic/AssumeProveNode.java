@@ -5,6 +5,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -195,7 +196,7 @@ public class AssumeProveNode extends LevelNode {
   * reasonable, but I don't know if it's really correct.  -   LL           *
   *************************************************************************/
   @Override
-  public boolean levelCheck(int iter) {
+  public boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * Return immediately if this this.levelCheck(i) has already been       *
     * invoked for i >= iter.                                               *
@@ -209,21 +210,21 @@ public class AssumeProveNode extends LevelNode {
     * Level check assumptions.                                             *
     ***********************************************************************/
     for (int i = 0; i < this.assumes.length; i++) {
-      if (this.assumes[i] != null && !this.assumes[i].levelCheck(iter))
+      if (this.assumes[i] != null && !this.assumes[i].levelCheck(iter, errors))
        {this.levelCorrect = false;};
       }; // end for
 
     /***********************************************************************
     * Level check prove expression                                         *
     ***********************************************************************/
-    this.prove.levelCheck(iter) ;
+    this.prove.levelCheck(iter, errors) ;
 
     /***********************************************************************
     * Calculate level.                                                     *
     ***********************************************************************/
     this.level = this.prove.getLevel() ;
     for (int i = 0; i < this.assumes.length; i++) {
-      this.assumes[i].levelCheck(iter) ;
+      this.assumes[i].levelCheck(iter, errors) ;
         /*******************************************************************
         * Must call levelCheck before calling getLevel.                    *
         *******************************************************************/
@@ -372,21 +373,21 @@ public class AssumeProveNode extends LevelNode {
    * parameter is a bound on the depth of the portion of the tree that is displayed.
    */
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String assumeStr = "" ;
     int i = 0 ;
     while (i < assumes.length) {
-      assumeStr = assumeStr + Strings.indent(4, assumes[i].toString(depth-1)) ;
+      assumeStr = assumeStr + Strings.indent(4, assumes[i].toString(depth-1, errors)) ;
       i = i+1;
      } ;
     String goalStr = "null" ;
-    if (goal != null) {goalStr = Strings.indent(4, goal.toString(1));};
+    if (goal != null) {goalStr = Strings.indent(4, goal.toString(1, errors));};
     return "\n*AssumeProveNode: "
-             + super.toString(depth)  // Seems to print stn.getLocation() where stn is the
+             + super.toString(depth, errors)  // Seems to print stn.getLocation() where stn is the
                                       // corresponding syntax tree node.
              + "\n  " + (isBoxAssumeProve ? "[]" : "") + "Assumes: " + assumeStr
-             + "\n  " + (isBoxAssumeProve ? "[]" : "") + "Prove: " + Strings.indent(4, prove.toString(depth-1))
+             + "\n  " + (isBoxAssumeProve ? "[]" : "") + "Prove: " + Strings.indent(4, prove.toString(depth-1, errors))
              + "\n  Goal: "  + goalStr
              + ((suffices) ? "\n  SUFFICES" : "") ;
   }
@@ -395,15 +396,15 @@ public class AssumeProveNode extends LevelNode {
   *************************************************************************/
 
   @Override
-  public Element getLevelElement(Document doc, SymbolContext context) {
+  public Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("AssumeProveNode");
     Element antecedent = doc.createElement("assumes");
     Element succedent = doc.createElement("prove");
 
     SemanticNode[] assumes = getAssumes();
-    for (int i=0; i<assumes.length; i++) antecedent.appendChild(assumes[i].export(doc,context));
+    for (int i=0; i<assumes.length; i++) antecedent.appendChild(assumes[i].export(doc,context, filter));
 
-    succedent.appendChild(getProve().export(doc,context));
+    succedent.appendChild(getProve().export(doc,context, filter));
 
     e.appendChild(antecedent);
     e.appendChild(succedent);

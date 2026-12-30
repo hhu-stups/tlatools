@@ -1,158 +1,202 @@
-// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
-// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
-
-/***************************************************************************
-* Every Semantic node has an errors field that is an Errors object.  A     *
-* SpecObj object also has a few different kinds of Errors objects.  Here   *
-* are the relevant methods:                                                *
-*                                                                          *
-*    addWarning                                                            *
-*    addError                                                              *
-*    addAbort   : These methods add the indicated level of error.          *
-*                                                                          *
-*    isSuccess()                                                           *
-*    isFailure() : Indicates if addError or addAbort was called.           *
-*                                                                          *
-*    getNumErrors()                                                        *
-*    getNumAbortsAndErrors()                                               *
-*    getNumMessages()        : Return approximately obvious values.        *
-*                                                                          *
-*    toString() : Returns all the errors as a single string.               *
-***************************************************************************/
+/*******************************************************************************
+ * Copyright (c) 2003 Compaq Corporation. All rights reserved.
+ * Copyright (c) 2003 Microsoft Corporation. All rights reserved.
+ * Copyright (c) 2025 Linux Foundation. All rights reserved.
+ *
+ * The MIT License (MIT)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is furnished to do
+ * so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+ * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+ * AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
 package tla2sany.semantic;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import tla2sany.semantic.ErrorCode.ErrorLevel;
 import tla2sany.st.Location;
-import tla2sany.utilities.Vector;
 
-
+/**
+ * SANY's central logging class. Messages are tagged with a standardized
+ * {@link ErrorCode} and stored for later display or processing.
+ */
 public class Errors {
 
-  private boolean succeed = true;
+  /**
+   * Un-serialized information about an error.
+   */
+  public static final class ErrorDetails {
 
-  private int    numAborts   = 0;
-  private int    numErrors   = 0;
-  private int    numWarnings = 0;
+    private final ErrorCode code;
 
-  private Vector warnings = new Vector();
-  private Vector errors   = new Vector();
-  private Vector aborts   = new Vector();
+    private final Location location;
 
-  /*************************************************************************
-  * The following methods to return the warnings, errors, and aborts in a  *
-  * sane way were added by LL on 12 May 2008.                              *
-  *************************************************************************/
-  public String[] getAborts()   { return StringVectortoStringArray(aborts) ; }
-  public String[] getErrors()   { return StringVectortoStringArray(errors) ; }
-  public String[] getWarnings() { return StringVectortoStringArray(warnings) ; }
+    private final String format;
 
-  private String[] StringVectortoStringArray(Vector vec) {
-    String[] retVal = new String[vec.size()] ;
-    for (int i = 0 ; i < retVal.length; i++) {
-      retVal[i] = (String) vec.elementAt(i) ;
-     } ;
-    return retVal;
-   }
+    private final Object[] parameters;
 
-  public final void addWarning( Location loc, String str ) { 
-    if (loc == null) loc = Location.nullLoc;
-
-    int i;
-    for (i = warnings.size()-1; i >= 0; i--) {
-      if ( (loc.toString() + "\n\n" + str).equals( warnings.elementAt(i) ) ) break;
+    ErrorDetails(ErrorCode code, Location location, String format, Object... parameters) {
+      this.code = code;
+      this.location = location;
+      this.format = format;
+      this.parameters = parameters;
     }
 
-    if ( i < 0) {
-      warnings.addElement( loc.toString() + "\n\n"+ str );
-      numWarnings++;
+    public ErrorCode getCode() {
+      return this.code;
+    }
+
+    public Location getLocation() {
+      return this.location;
+    }
+
+    public String getMessage() {
+      // Callers that name a symbol from the spec pass that name as a
+      // parameter, so it is never scanned for format specifiers; a symbol
+      // named % or %% therefore cannot corrupt the message. Callers with
+      // nothing to interpolate get their text verbatim, which keeps a
+      // percent sign in that text from being read as a specifier too.
+      return 0 == this.parameters.length
+          ? this.format
+          : String.format(this.format, this.parameters);
+    }
+
+    public List<Object> getParameters() {
+      return List.of(this.parameters);
+    }
+
+    @Override
+    public String toString() {
+      return this.location.toString() + "\n\n" + this.getMessage();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (!(o instanceof ErrorDetails)) {
+        return false;
+      }
+      final ErrorDetails other = (ErrorDetails)o;
+      return this.code.equals(other.code)
+          && this.location.equals(other.location)
+          && this.format.equals(other.format)
+          && Arrays.equals(this.parameters, other.parameters);
     }
   }
-
-
-  public final void addError(Location loc, String str) {
-    if (loc == null) loc = Location.nullLoc;
-
-    int i;
-    for (i = errors.size()-1; i >= 0; i--) {
-      if ( (loc.toString() + "\n\n" + str).equals( errors.elementAt(i) ) )  break;
-    }
-
-    if ( i < 0) {
-      errors.addElement( loc.toString() + "\n\n"+ str );
-      numErrors++;
-    }
-    succeed = false;
-
-  }
-  
 
   /**
-   * 
-   * @param loc
-   * @param str
-   * @param abort throw an abort exception iff true 
-   * @throws AbortException
+   * A centralized list of recorded messages.
    */
-  public final void addAbort(Location loc, String str, boolean abort) throws AbortException {
-    String errMsg = loc.toString() + "\n\n" + str;
-    int i;
-    for (i = aborts.size()-1; i >= 0; i--) {
-      if (errMsg.equals(aborts.elementAt(i))) break;
+  private final List<ErrorDetails> messages = new ArrayList<ErrorDetails>();
+
+  /**
+   * Retrieves all recorded messages of exactly the given level.
+   *
+   * @param level The level of messages to retrieve.
+   * @return All recorded messages of exactly the given level.
+   */
+  public List<ErrorDetails> getMessagesOfLevel(ErrorLevel level) {
+    return this.messages.stream().filter(
+        msg -> msg.getCode().getSeverityLevel().equals(level)
+      ).collect(Collectors.toList());
+  }
+
+  /**
+   * Retrieves all recorded messages.
+   *
+   * @return A list of all recorded messages.
+   */
+  public List<ErrorDetails> getMessages() {
+    return new ArrayList<ErrorDetails>(this.messages);
+  }
+
+  public List<ErrorDetails> getErrorDetails() {
+    return this.getMessagesOfLevel(ErrorLevel.ERROR);
+  }
+
+  public String[] getErrors() {
+    return this.getErrorDetails().stream()
+        .map(ErrorDetails::toString).toArray(String[]::new);
+  }
+
+  public List<ErrorDetails> getWarningDetails() {
+    return this.getMessagesOfLevel(ErrorLevel.WARNING);
+  }
+
+  public String[] getWarnings() {
+    return this.getWarningDetails().stream()
+        .map(ErrorDetails::toString).toArray(String[]::new);
+  }
+
+  /**
+   * Append a message to the log. If location is null, the value
+   * {@link Location.nullLoc} is assigned. Idempotent; will not append the
+   * same message to the log multiple times. Returns {@link AbortException}
+   * which can optionally be thrown by the caller, if error is fatal.
+   *
+   * @param code The standardized error code associated with the message.
+   * @param loc A spec location associated with the message.
+   * @param format A message into which parameters are interpolated; used
+   *               verbatim if no parameters are given.
+   * @param parameters A list of standardized values attached to the error.
+   * @return An exception which can optionally be thrown by the caller.
+   */
+  public final AbortException addMessage(ErrorCode code, Location loc, String format, Object... parameters) {
+    loc = null == loc ? Location.nullLoc : loc;
+    final ErrorDetails message = new ErrorDetails(code, loc, format, parameters);
+    if (!this.messages.contains(message)) {
+      this.messages.add(message);
     }
-    if (i < 0) {
-      aborts.addElement(errMsg);
-      numAborts++;
-    }
-    succeed = false;
 
-    if (abort){
-      // System.out.println(this.toString());
-      throw new AbortException(); 
-    }
+    return new AbortException(message, this);
   }
 
-  public final void addAbort(Location loc, String str ) throws AbortException {
-    addAbort(loc, str, true);
+  public final boolean isSuccess() {
+    return this.getErrorDetails().isEmpty();
   }
 
-
-  public final void addAbort(String str, boolean abort) throws AbortException {
-    addAbort(Location.nullLoc, str, abort);
+  public final boolean isFailure() {
+    return !this.isSuccess();
   }
 
-
-  public final void addAbort(String str) throws AbortException {
-    addAbort(Location.nullLoc, str, true);
+  public final int getNumErrors() {
+    return this.getErrorDetails().size();
   }
 
-  public final boolean isSuccess()             { return succeed; }
+  public final int getNumMessages() {
+    return this.messages.size();
+  }
 
-  public final boolean isFailure()             { return !succeed; }
-
-  public final int     getNumErrors()          { return numErrors; }
-
-  public final int     getNumAbortsAndErrors() { return numAborts + numErrors; }
-
-  public final int     getNumMessages()        { return numAborts + numErrors + numWarnings; }
-
-  public final String  toString()  { 
+  public final String toString()  {
     StringBuffer ret = new StringBuffer("");
 
-    ret.append((numAborts > 0) ? "*** Abort messages: " + numAborts + "\n\n" : "");
-    for (int i = 0; i < aborts.size(); i++)   {
-      ret.append(aborts.elementAt(i) + "\n\n\n");
+    final List<ErrorDetails> errors = this.getErrorDetails();
+    ret.append((errors.size() > 0) ? "*** Errors: " + errors.size() + "\n\n" : "");
+    for (final ErrorDetails error : errors) {
+      ret.append(error.toString() + "\n\n\n");
     }
 
-    ret.append((numErrors > 0) ? "*** Errors: " + numErrors + "\n\n" : "");
-    for (int i = 0; i < errors.size(); i++)   {
-      ret.append(errors.elementAt(i) + "\n\n\n");
-    }
-
-    ret.append((numWarnings > 0) ? "*** Warnings: " + numWarnings + "\n\n" : "");
-    for (int i = 0; i < warnings.size(); i++) {
-      ret.append(warnings.elementAt(i) + "\n\n\n");
+    final List<ErrorDetails> warnings = this.getWarningDetails();
+    ret.append((warnings.size() > 0) ? "*** Warnings: " + warnings.size() + "\n\n" : "");
+    for (final ErrorDetails error : warnings) {
+      ret.append(error.toString() + "\n\n\n");
     }
 
     return ret.toString();
   }
-	    
 }

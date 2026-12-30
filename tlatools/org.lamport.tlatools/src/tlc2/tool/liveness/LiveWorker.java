@@ -7,12 +7,14 @@ package tlc2.tool.liveness;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -28,6 +30,7 @@ import tlc2.util.MemIntStack;
 import tlc2.util.SynchronousDiskIntStack;
 import tlc2.util.statistics.BucketStatistics;
 import tlc2.util.statistics.IBucketStatistics;
+import tlc2.value.impl.CounterExample;
 
 /**
  * {@link LiveWorker} is doing the heavy lifting of liveness checking:
@@ -194,7 +197,7 @@ public class LiveWorker implements Callable<Boolean> {
 				// allowed to be undone. If it's not the final check, ptr has to
 				// be UNDONE (a non-UNDONE negative pointer is probably a bug).
 				// isFinalCheck => ptr # UNDONE
-				assert !isFinalCheck || ptr != TableauNodePtrTable.UNDONE;
+				assert !isFinalCheck || (ptr != TableauNodePtrTable.UNDONE && ptr != TableauNodePtrTable.DONE);
 			}
 		}
 
@@ -447,6 +450,7 @@ public class LiveWorker implements Callable<Boolean> {
 								// UNDONE (a non-UNDONE negative nextLink is
 								// probably a bug).
 								// isFinalCheck => nextLink # UNDONE
+								// This assertion will be violated if TLC terminates prematurely triggered by TLCSet("exit", TRUE).
 								assert !isFinalCheck || nextLink != TableauNodePtrTable.UNDONE;
 							}
 						}
@@ -821,9 +825,10 @@ public class LiveWorker implements Callable<Boolean> {
 //		writeDotViz(state, tidx, nodeTbl, new java.io.File(liveCheck.getMetaDir() + java.io.File.separator
 //				+ "pSatisfiableSCC_" + System.currentTimeMillis() + ".dot"));
 
-		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED);
-		MP.printError(EC.TLC_COUNTER_EXAMPLE);
-		
+		// Collect alias-processed states for deferred printing so that we can
+		// perform post-hoc property attribution before emitting any output.
+		final List<TLCStateInfo> printableStates = new ArrayList<>();
+
 		/*
 		 * Use a dedicated thread to concurrently search a prefix-path from some
 		 * initial node to the state identified by <<state, tidx>>.
@@ -834,9 +839,9 @@ public class LiveWorker implements Callable<Boolean> {
 			 * @see java.util.concurrent.Callable#call()
 			 */
 			public List<TLCStateInfo> call() throws Exception {
-				// Print the error trace. We first construct the prefix that
-				// led to the bad cycle. The nodes on prefix and cycleStack then
-				// form the complete counter example.
+				// We first construct the prefix that led to the bad cycle. The
+				// nodes on prefix and cycleStack then form the complete counter
+				// example.
 				final LongVec prefix = LiveWorker.this.dg.getPath(state, tidx);
 				final int plen = prefix.size();
 				final List<TLCStateInfo> states = new ArrayList<TLCStateInfo>(plen);
@@ -868,10 +873,11 @@ public class LiveWorker implements Callable<Boolean> {
 					}
 				}
 
-				// Print the prefix in reverse order of previous loop:
+				// Process prefix states through evalAlias for deferred printing:
 				for (int i = 0; i < states.size() - 1; i++) {
-					StatePrinter.printInvariantViolationStateTraceState(
-							tool.getLiveness().evalAlias(states.get(i), states.get(i + 1).state));
+					final int j = i;
+					printableStates.add(tool.getDebugger().evalAlias(states.get(i),
+							states.get(i + 1).state, () -> new ArrayList<>(states.subList(0, j))));
 				}
 				return states;
 			}
@@ -914,10 +920,10 @@ public class LiveWorker implements Callable<Boolean> {
 									// error trace.
 		}
 
-		// Wait for the prefix-path to be searched/generated and fully printed.
+		// Wait for the prefix-path to be searched/generated.
 		// get() is a blocking call that makes this thread wait for the executor
-		// to finish its job of searching and printing the prefix-path.
-		List<TLCStateInfo> states = new ArrayList<>(0);
+		// to finish its job of searching the prefix-path.
+		final List<TLCStateInfo> states;
 		try {
 			states = future.get();
 		} catch (ExecutionException ee) {
@@ -927,19 +933,19 @@ public class LiveWorker implements Callable<Boolean> {
 				throw (EvalException) ee.getCause();
 			}
 			throw ee;
+		} finally {
+			executor.shutdown();
 		}
 		
 		/*
-		 * At this point everything from the initial state up to the start state
-		 * of the SCC has been printed. Now, print cycleState and the  states in
-		 * postfix. Obtain the last state from the prefix (which corresponds to
-		 * <<state, tidx>>) to use it to generate the next state. Obviously, we
-		 * have to wait for the prefix thread to be done for two reasons: a) the
-		 * trace has to be printed and b) we need the TLCState instance to generate
-		 * the successor states in the cycle.
+		 * Obtain the last state from the prefix (which corresponds to
+		 * <<state, tidx>>) to use it to generate the next state.
 		 */
 		final TLCStateInfo cycleState = states.get(states.size() - 1);
 		TLCStateInfo sinfo = cycleState;
+		
+		// Remember where the cycle begins before appending cycle states.
+		final int cyclePos = states.size() - 1;
 		
 		// 4723xdf:
 		// Only print the state if it differs from its predecessor. We don't
@@ -950,27 +956,56 @@ public class LiveWorker implements Callable<Boolean> {
 		// efficiency reason. Regenerating the next state might be
 		// expensive.
 		if (postfix.isEmpty()) {
-			StatePrinter.printInvariantViolationStateTraceState(tool.evalAlias(cycleState, cycleState.state));
+			printableStates.add(tool.getDebugger().evalAlias(cycleState,
+					cycleState.state, () -> new ArrayList<>(states)));
 		} else {
 			postfix.pack().removeLastIf(cycleState.fingerPrint());
 			
 			for (int i = postfix.size() - 1; i >= 0; i--) {
 				final long curFP = postfix.elementAt(i);
 				TLCStateInfo sucinfo = tool.getState(curFP, sinfo);
-				StatePrinter.printInvariantViolationStateTraceState(tool.evalAlias(sinfo, sucinfo.state));
+				printableStates.add(
+						tool.getDebugger().evalAlias(sinfo, sucinfo.state, () -> new ArrayList<>(states)));
+				states.add(sucinfo);
 				sinfo = sucinfo;
 			}
-			StatePrinter.printInvariantViolationStateTraceState(tool.evalAlias(sinfo, cycleState.state));
+			printableStates.add(tool.getDebugger().evalAlias(sinfo, cycleState.state,
+					() -> new ArrayList<>(states)));
 		}
 
-		/* All error trace states have been printed (prefix + cycleStack +
-		 * postfix). What is left is to print either the stuttering or the
-		 * back-to-cyclePos marker.
+		if (sinfo.fingerPrint() == cycleState.fingerPrint() && states.size() > cyclePos + 1) {
+			printableStates.remove(printableStates.size() - 1);
+			states.remove(states.size() - 1);
+			sinfo = states.get(states.size() - 1);
+		}
+
+		/* The full lasso is now available. Perform post-hoc property
+		 * attribution to determine which property/properties are violated.
 		 */ 
 		
 		final int stateNumber = (int) cycleState.stateNumber; // if the cast causes problems the trace won't be comprehensible anyway.
+
+		final Set<String> violated = Liveness.findViolatedProperties(tool,
+				states.stream().map(s -> s.state).collect(Collectors.toList()), cyclePos);
+		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, violated.toArray(String[]::new));
+		MP.printError(EC.TLC_COUNTER_EXAMPLE);
+
+		// Print all trace states (prefix + cycle).
+		for (int i = 0; i < printableStates.size(); i++) {
+			final TLCStateInfo printable = printableStates.get(i);
+			StatePrinter.printInvariantViolationStateTraceState(printable,
+					StatePrinter.getPreviousState(printable, i == 0 ? null : printableStates.get(i - 1)),
+					(int) printable.stateNumber);
+		}
+
+		/* What is left is to print either the stuttering or the
+		 * back-to-cyclePos marker.
+		 */ 
 		if (sinfo.fingerPrint() == cycleState.fingerPrint()) {
 			StatePrinter.printStutteringState(stateNumber);
+			if (!this.oos.hasEmptyPEMAndBoxFreePromises()) {
+				Liveness.printStutteringCounterExampleWarning(tool);
+			}
 		} else {
 			// The new sinfo.state is equivalent to cycleState after getState(..). The
 			// sinfo.info has the name of the action that closes the loop of the lasso/takes
@@ -979,9 +1014,14 @@ public class LiveWorker implements Callable<Boolean> {
 			// The print stmts below claim there is a cycle, thus assert that
 			// there is indeed one. Index-based lookup into states array is
 			// reduced by one because cyclePos is human-readable.
-			assert cycleState.state.equals(sinfo.state);
+			// The assertions has been disabled if a VIEW is present because of Github issue
+			// #1045 (https://github.com/tlaplus/tlaplus/issues/1045): "Lasso-Shaped
+			// counterexample fails to reconstruct when VIEW present".
+			assert tool.getViewSpec() != null || cycleState.state.equals(sinfo.state);
 			StatePrinter.printBackToState(sinfo, stateNumber);
 		}
+		
+		tool.getDebugger().checkPostConditionWithCounterExample(new CounterExample(states, sinfo.getAction(), stateNumber));
 	}
 
 	// BFS search
@@ -1266,6 +1306,15 @@ public class LiveWorker implements Callable<Boolean> {
 			this.dg = checker.getDiskGraph();
 			this.dg.createCache();
 			PossibleErrorModel[] pems = this.oos.getPems();
+			// checkSccs must run separately per PEM because each PEM's EAAction
+			// prunes different edges during the Tarjan DFS (see the
+			// gnode.getCheckAction guard in checkSccs), yielding different SCCs.
+			// EAAction entries are <>[] conjuncts derived from fairness
+			// constraints.  Since <>[]E requires E on every transition in the
+			// cycle, edges that do not satisfy E cannot appear in a valid
+			// counterexample and are pruned.  Different fairness constraints
+			// produce different EAAction sets and therefore prune different
+			// edges, so there is no single SCC decomposition valid for all PEMs.
 			for (int i = 0; i < pems.length; i++) {
 				if (!hasErrFound()) {
 					this.pem = pems[i];
@@ -1305,7 +1354,7 @@ public class LiveWorker implements Callable<Boolean> {
 
 				final GraphNode curNode = this.dg.getNode(state1, tidx1, loc1);
 				sb.append(curNode.toDotViz((state1 == state && tidx1 == tidx), true, oos.getCheckState().length,
-						oos.getCheckAction().length, tnpt));
+						oos.getCheckAction().length, tnpt, oos));
 			}
 		}
 		

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Mon 30 Apr 2007 at 13:46:50 PST by lamport
 //      modified on Fri Aug 10 15:10:39 PDT 2001 by yuanyu
@@ -19,7 +20,7 @@ import util.Assert;
 
 public class UnionValue extends EnumerableValue implements Enumerable {
   public final Value set;
-  protected SetEnumValue realSet;
+  protected volatile SetEnumValue realSet;
 
   /* Constructor */
   public UnionValue(Value set) {
@@ -32,14 +33,21 @@ public class UnionValue extends EnumerableValue implements Enumerable {
 	  this.cm = cm;
   }
 
+  public static UnionValue union(int... elements) {
+    final Value[] sets = new Value[elements.length];
+    for (int i = 0; i < elements.length; i++) {
+      sets[i] = SetEnumValue.ints(elements[i]);
+    }
+    return new UnionValue(new SetEnumValue(sets, false));
+  }
+
   @Override
   public byte getKind() { return UNIONVALUE; }
 
   @Override
   public final int compareTo(Object obj) {
     try {
-      this.convertAndCache();
-      return this.realSet.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -49,8 +57,7 @@ public class UnionValue extends EnumerableValue implements Enumerable {
 
   public final boolean equals(Object obj) {
     try {
-      this.convertAndCache();
-      return this.realSet.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -130,8 +137,7 @@ public class UnionValue extends EnumerableValue implements Enumerable {
   @Override
   public final int size() {
     try {
-      this.convertAndCache();
-      return this.realSet.size();
+      return this.convertAndCache().size();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -142,9 +148,8 @@ public class UnionValue extends EnumerableValue implements Enumerable {
   @Override
   public final boolean isNormalized() {
     try {
-      return (this.realSet != null &&
-        this.realSet != SetEnumValue.DummyEnum &&
-        this.realSet.isNormalized());
+      final SetEnumValue realSet = this.realSet;
+      return realSet != null && realSet.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -155,8 +160,9 @@ public class UnionValue extends EnumerableValue implements Enumerable {
   @Override
   public final Value normalize() {
     try {
-      if (this.realSet != null && this.realSet != SetEnumValue.DummyEnum) {
-        this.realSet.normalize();
+      final SetEnumValue realSet = this.realSet;
+      if (realSet != null) {
+        realSet.normalize();
       }
       return this;
     }
@@ -185,13 +191,6 @@ public class UnionValue extends EnumerableValue implements Enumerable {
 	    	//    Worker A reads inconsistent data and thus reports the invariant to be violated.
 	    	// Thanks to Calvin Loncaric for suggesting this fix.
 	    	this.set.deepNormalize();
-	    	
-      if (realSet == null) {
-        realSet = SetEnumValue.DummyEnum;
-      }
-      else if (realSet != SetEnumValue.DummyEnum) {
-        realSet.deepNormalize();
-      }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
 	      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -212,17 +211,6 @@ public class UnionValue extends EnumerableValue implements Enumerable {
 
   @Override
   public final IValue deepCopy() { return this; }
-
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
 
   public static Value union(Value val) {
     boolean canCombine = (val instanceof SetEnumValue);
@@ -252,15 +240,14 @@ public class UnionValue extends EnumerableValue implements Enumerable {
 
 	@Override
 	public void write(final IValueOutputStream vos) throws IOException {
-		realSet.write(vos);
+		convertAndCache().write(vos);
 	}
 
   /* The fingerprint  */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.realSet.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -271,8 +258,7 @@ public class UnionValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.realSet.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -280,28 +266,26 @@ public class UnionValue extends EnumerableValue implements Enumerable {
     }
   }
 
-  private final void convertAndCache() {
-    if (this.realSet == null) {
-      this.realSet = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  private final SetEnumValue convertAndCache() {
+    SetEnumValue realSet = this.realSet;
+    if (realSet == null) {
+      realSet = (SetEnumValue) this.toSetEnum();
+      realSet.deepNormalize();
+      this.realSet = realSet;
     }
-    else if (this.realSet == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.realSet == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.realSet == SetEnumValue.DummyEnum) { this.realSet = val; }
-      }
-    }
+    return realSet;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.realSet != null && this.realSet != SetEnumValue.DummyEnum) {
-        return this.realSet;
+      final SetEnumValue realSet = this.realSet;
+      if (realSet != null) {
+        return realSet;
       }
       ValueVec vals = new ValueVec();
       ValueEnumeration Enum = this.elements();
@@ -337,10 +321,11 @@ public class UnionValue extends EnumerableValue implements Enumerable {
   @Override
   public final ValueEnumeration elements() {
     try {
-      if (this.realSet == null || this.realSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue realSet = this.realSet;
+      if (realSet == null) {
         return new Enumerator();
       }
-      return this.realSet.elements();
+      return realSet.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }

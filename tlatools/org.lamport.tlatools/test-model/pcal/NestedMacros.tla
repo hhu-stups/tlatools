@@ -26,11 +26,11 @@ EXTENDS Naturals, TLC
   }
 }
  ***************************************************************************)
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-45eef21f51ec0ad28fe46e4b9a7b10ce
+\* BEGIN TRANSLATION (chksum(pcal) = "8605a38d" /\ chksum(tla) = "9b45950c")
 CONSTANT defaultInitValue
-VARIABLES x, y, pc, z
+VARIABLES pc, x, y, z
 
-vars == << x, y, pc, z >>
+vars == << pc, x, y, z >>
 
 ProcSet == ({1,2})
 
@@ -68,5 +68,5 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-5f6bcf611a462be83724e9522b1f4062
+\* END TRANSLATION
 =============================================================================

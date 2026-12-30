@@ -1,9 +1,13 @@
 // Copyright (c) 2012 Markus Alexander Kuppe. All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
+
 package tlc2.tool.fp;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.rmi.RemoteException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -24,7 +28,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.ToLongFunction;
 import java.util.logging.Level;
 
-import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.fp.LongArrays.LongComparator;
@@ -123,7 +126,7 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 	private final transient LongArray array;
 	
 	/**
-	 * The indexer maps a fingerprint to a in-memory bucket and the associated lock
+	 * The indexer maps a fingerprint to a in-memory bucket.
 	 */
 	private final transient Indexer indexer;
 
@@ -145,9 +148,12 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		// calculations.
 		if (Long.bitCount(positions) == 1) {
 			this.indexer = new BitshiftingIndexer(positions, fpSetConfig.getFpBits());
+		} else if (Mult1024Indexer.isSupported(positions)) {
+			// positions * 8L is a multiple of 1024mb.
+			this.indexer = new Mult1024Indexer(positions, fpSetConfig.getFpBits());
 		} else {
 			// non 2^n buckets cannot use a bit shifting indexer
-			this.indexer = new Indexer(positions, fpSetConfig.getFpBits());
+			this.indexer = new InfinitePrecisionIndexer(positions, fpSetConfig.getFpBits());
 		}
 		
 		// Use the non-concurrent flusher as the default. Will be replaced by
@@ -199,8 +205,10 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		
 		// Only pay the price of creating threads when array is
 		// sufficiently large and the array size is large enough to
-		// partition it for multiple threads.
-		flusher = getFlusher(numThreads, insertions);
+		// partition it for multiple threads. A ConcurrentOffHeapMSBFlusher
+		// cannot be reused after its merge, thus do not assign it to
+		// this.flusher.
+		final Flusher flusher = getFlusher(numThreads, insertions);
 		
 		try {
 			flusher.flushTable(); // Evict()
@@ -214,8 +222,8 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		flushTime += l;
 		LOGGER.log(Level.FINE,
 				"Finished eviction of disk {0} the {1}. time at {2}, in {3} sec after {4} insertions, load factor {5} and reprobe of {6}.",
-				new Object[] { ((DiskFPSetMXWrapper) diskFPSetMXWrapper).getObjectName(), getGrowDiskMark(), l,
-						System.currentTimeMillis(), insertions, lf, PROBE_LIMIT });
+				new Object[] { ((DiskFPSetMXWrapper) diskFPSetMXWrapper).getObjectName(), getGrowDiskMark(),
+						System.currentTimeMillis(), l, insertions, lf, PROBE_LIMIT });
 	}
 
 	private Flusher getFlusher(final int numThreads, final long insertions) {
@@ -487,10 +495,15 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		// of the current approximation which skips fingerprints on disk.
 		
 		// 1) Sort all fingerprints, either with a sequential or concurrent
-		// flusher depending on the size of the array.
-		final int numThreads = TLCGlobals.getNumWorkers();
-		this.flusher = getFlusher(numThreads, getTblCnt());
-		this.flusher.prepareTable();
+		// flusher depending on the size of the array. Use the numThreads passed
+		// to init, because braf has one entry per thread passed to init.
+		final int numThreads = this.numThreads;
+		final Flusher flusher = getFlusher(numThreads, getTblCnt());
+		try {
+			flusher.prepareTable();
+		} finally {
+			flusher.shutdown();
+		}
 		
 		// 2) A task finds the pair with the minimum distance in an ordered
 		// subrange of array. Each task is assigned an id. This id determines
@@ -592,45 +605,174 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 	}
 
 	//**************************** Indexer ****************************//
+
+	public interface Indexer {
+		long getIdx(final long fp);
+
+		long getIdx(final long fp, int probe);
+	}
+
+	// The use of infinite precision comes with a significant trade-off, resulting
+	// in an approximate 100-fold reduction in performance.
+	public static class InfinitePrecisionIndexer implements Indexer {
+
+		private final BigDecimal factor;
+		private final BigDecimal positions;
+
+		public InfinitePrecisionIndexer(final long positions, final int fpBits) {
+			assert positions >= 0 && fpBits > 0 && fpBits < 64;
+			this.positions = BigDecimal.valueOf(positions);
+			// We intentionally deviate from the standard mathematical approach by not
+			// subtracting the minimum fingerprint from the maximum fingerprint. This
+			// ensures that the divisor is always a power of two. Additionally, since the
+			// number of positions is a multiple of 1 gig, the factor remains representable.
+			// However, this approach has a drawback: the indexer's input lower bound for
+			// its index range is 0, which corresponds to a fingerprint that will never
+			// actually be stored in the fingerprint set. We accept this trade-off.
+			final BigDecimal divisor = new BigDecimal(BigInteger.valueOf(1L).shiftLeft(64 - fpBits));
+			this.factor = BigDecimal.valueOf(positions).divide(divisor);
+		}
+
+		public InfinitePrecisionIndexer(final long positions, final int fpBits, final long maxFingerprint) {
+			assert positions >= 0 && fpBits > 0 && fpBits < 64;
+			this.positions = BigDecimal.valueOf(positions);
+			this.factor = BigDecimal.valueOf(positions).divide(BigDecimal.valueOf(maxFingerprint));
+		}
 	
-	public static class Indexer {
-
-		private static final long minFingerprint = 1L; //Minimum possible fingerprint (0L marks an empty position)
-
-		private final double tblScalingFactor;
-		private final long maxFingerprint;
-		protected final long positions;
-		
-		public Indexer(final long positions, final int fpBits) {
-			this(positions, fpBits, 0xFFFFFFFFFFFFFFFFL >>> fpBits);
-			assert fpBits > 0;
-		}
-
-		public Indexer(final long positions, final int fpBits, final long maxValue) {
-			this.positions = positions;
-			this.maxFingerprint = maxValue;
-			// (position-1L) because array is zero indexed.
-			this.tblScalingFactor = (positions - 1L) / ((maxFingerprint - minFingerprint) * 1f);
-		}
-		
-		protected long getIdx(final long fp) {
+		@Override
+		public long getIdx(final long fp) {
 			return getIdx(fp, 0);
 		}
 		
-		protected long getIdx(final long fp, final int probe) {
-			long idx = Math.round(tblScalingFactor * (fp - minFingerprint)) + probe;
+		@Override
+		public long getIdx(final long fp, final int probe) {
+			final BigDecimal scaled = BigDecimal.valueOf(fp).multiply(factor).add(BigDecimal.valueOf(probe))
+					.remainder(positions);
+			assert 0 <= scaled.longValue() && scaled.longValue() < this.positions.longValue();
+			return scaled.longValue();
+		}
+	}
+
+	public static class InfinitePrecisionMult1024Indexer implements Indexer {
+
+		public static boolean isSupported(final long positions) {
+			return (positions << 3) % (1L << 30) == 0L;
+		}
+
+		private final long positions;
+	    private final int shift;
+		private final BigInteger multiplier;
+
+		public InfinitePrecisionMult1024Indexer(final long positions, final int fpBits) {
+			assert fpBits > 0 && fpBits < 64;
+			assert isSupported(positions) : "positions * 8 is not a multiple of 1024MB";
+			assert positions >= 0 && Long.numberOfTrailingZeros(positions) > fpBits
+					: "fingerprint space is smaller than number of positions";
+			// Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+			// calculation is well behaved—specifically, that `positions` and `max` share a
+			// large GCD that is also a power of two. This allows us to simplify both values
+			// by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+			// can replace division with bit shifting when computing the index, improving
+			// efficiency.
+			this.positions = positions;
+
+			final BigInteger max = BigInteger.ONE.shiftLeft(64 - fpBits);
+			final BigInteger bPos = BigInteger.valueOf(positions);
+			final BigInteger gcd = max.gcd(bPos);
+
+			this.multiplier = bPos.divide(gcd);
+
+			final BigInteger rMax = max.divide(gcd);
+			assert rMax.bitCount() == 1;
+			this.shift = rMax.getLowestSetBit();
+		}
+
+		@Override
+		public long getIdx(final long fp) {
+			// Use BigInteger because multiplying the largest fingerprint by multiplier
+			// would certainly overflow.
+			long idx = BigInteger.valueOf(fp).multiply(multiplier).shiftRight(shift).longValue();
+			idx %= positions;
+			assert 0 <= idx && idx < this.positions;
+			return idx;
+		}
+
+		@Override
+		public long getIdx(final long fp, final int probe) {
+			long idx = BigInteger.valueOf(fp).multiply(multiplier).shiftRight(shift).longValue();
+			idx %= positions;
+			idx += probe;
+			assert 0 <= idx && idx < this.positions;
 			return idx % positions;
 		}
 	}
-	
-	public static class BitshiftingIndexer extends Indexer {
+
+	public static class Mult1024Indexer implements Indexer {
+
+		public static boolean isSupported(final long positions) {
+			return (positions << 3) % (1L << 30) == 0L;
+		}
+
+		private final long positions;
+		private final int shift;
+		private final long multiplier;
+
+		public Mult1024Indexer(final long positions, final int fpBits) {
+			assert fpBits > 0 && fpBits < 64;
+			assert isSupported(positions) : "positions * 8 is not a multiple of 1024MB";
+			assert positions >= 0 && Long.numberOfTrailingZeros(positions) > fpBits
+					: "fingerprint space is smaller than number of positions";
+			// Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+			// calculation is well behaved—specifically, that `positions` and `max` share a
+			// large GCD that is also a power of two. This allows us to simplify both values
+			// by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+			// can replace division with bit shifting when computing the index, improving
+			// efficiency.
+			this.positions = positions;
+
+			final BigInteger max = BigInteger.ONE.shiftLeft(64 - fpBits);
+			final BigInteger bPos = BigInteger.valueOf(positions);
+			final BigInteger gcd = max.gcd(bPos);
+			assert gcd.bitCount() == 1;
+
+			this.multiplier = bPos.divide(gcd).longValueExact();
+			
+			final BigInteger rMax = max.divide(gcd);
+			assert rMax.bitCount() == 1;
+			this.shift = rMax.getLowestSetBit();
+			assert shift >= 0 && shift < 64 : "Shift value must be valid (0 to 63)";
+		}
+
+		@Override
+		public long getIdx(final long fp) {
+			assert fp >= 0;
+
+			final long h = Math.multiplyHigh(fp, multiplier);
+			final long l = fp * multiplier;
+			final long idx = (h << (64 - shift) | (l >>> shift));
+
+			assert 0 <= idx && idx < this.positions;
+			return idx;
+		}
+
+		@Override
+		public long getIdx(final long fp, final int probe) {
+			return (getIdx(fp) + probe) % positions;
+		}
+	}
+
+	public static class BitshiftingIndexer implements Indexer {
 		private final long prefixMask;
 		private final int rShift;
+		private final long positions;
 
-		public BitshiftingIndexer(final long positions, final int fpBits) throws RemoteException {
-			super(positions, fpBits);
+		public BitshiftingIndexer(final long positions, final int fpBits) {
+			assert positions >= 0 && fpBits > 0 && fpBits < 64;
+			this.positions = positions;
 			
 			this.prefixMask = 0xFFFFFFFFFFFFFFFFL >>> fpBits;
+			assert prefixMask > positions : "fingerprint equals index if positions exceeds fingerprint space.";
+
 			
 			long n = (0xFFFFFFFFFFFFFFFFL >>> fpBits) - (positions - 1);
 			int moveBy = 0;
@@ -642,12 +784,12 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		}
 		
 		@Override
-		protected long getIdx(final long fp) {
+		public long getIdx(final long fp) {
 			return (fp & prefixMask) >>> rShift;
 		}
 		
 		@Override
-		protected long getIdx(final long fp, int probe) {
+		public long getIdx(final long fp, int probe) {
 			// Have to mod positions because probe might cause us to overshoot.
 			return (((fp & prefixMask) >>> rShift) + probe) % positions; 
 		}
@@ -828,6 +970,20 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 			this.length = (long) Math.floor(a.size() / (double) numThreads);
 			this.executorService = Executors.newFixedThreadPool(numThreads);
 		}
+
+		/* (non-Javadoc)
+		 * @see tlc2.tool.fp.DiskFPSet.Flusher#shutdown()
+		 */
+		@Override
+		protected void shutdown() {
+			// The constructor starts the executor and only mergeNewEntries shuts
+			// it down. Any use that does not reach mergeNewEntries (prepareTable
+			// alone, flushTable on an empty table, an exception before the merge)
+			// must call shutdown, or the executor's non-daemon threads stay alive
+			// until the JVM exits. Calling shutdown after mergeNewEntries is safe:
+			// shutting down an executor that is already shut down has no effect.
+			executorService.shutdown();
+		}
 		
 		/* (non-Javadoc)
 		 * @see tlc2.tool.fp.DiskFPSet.Flusher#prepareTable()
@@ -921,7 +1077,7 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		}
 
 		@Override
-		protected void mergeNewEntries(final BufferedRandomAccessFile[] inRAFs, final RandomAccessFile outRAF, final Iterator ignored) throws IOException {
+		protected void mergeNewEntries(final BufferedRandomAccessFile[] inRAFs, final BufferedRandomAccessFile outRAF, final Iterator ignored) throws IOException {
 			final long now = System.currentTimeMillis();
 			assert offsets.stream().mapToLong(new ToLongFunction<Result>() {
 				public long applyAsLong(Result result) {
@@ -1003,6 +1159,10 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 				tmpRAFs[i].close();
 			}
 
+			// We wrote some data to the underlying file through different file descriptors (the tmpRAF objects).  To
+			// read that data back, we need to ensure that outRAF is not holding on to any cached bytes.
+			outRAF.invalidateBufferedData();
+
 			assert checkRAFs(inRAFs);
 			assert checkTable(a) : "Missed element during eviction.";
 			
@@ -1074,7 +1234,7 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 		 * @see tlc2.tool.fp.MSBDiskFPSet#mergeNewEntries(java.io.RandomAccessFile, java.io.RandomAccessFile)
 		 */
 		@Override
-		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, RandomAccessFile outRAF) throws IOException {
+		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, BufferedRandomAccessFile outRAF) throws IOException {
 			final long buffLen = tblCnt.sum();
 			final Iterator itr = new Iterator(array, buffLen, indexer);
 
@@ -1091,7 +1251,7 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 			fileCnt += buffLen;
 		}
 
-		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, RandomAccessFile outRAF, Iterator itr)
+		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, BufferedRandomAccessFile outRAF, Iterator itr)
 				throws IOException {
 			inRAFs[0].seek(0);
 			mergeNewEntries(inRAFs[0], outRAF, itr, inRAFs[0].length() / FPSet.LongSize);
@@ -1116,7 +1276,33 @@ public final class OffHeapDiskFPSet extends NonCheckpointableDiskFPSet implement
 			
 			do {
 				if (value == fp) {
+					// A data corruption (either in memory or on disk) or a bug in the fingerprint
+					// set implementation caused a fingerprints stored on disk to match one in
+					// memory. Despite this issue, model checking can continue without any
+					// compromise to the soundness or completeness of the safety checks. At worst,
+					// TLC ends up checking the same state multiple times due to the duplicate
+					// fingerprints.
 					MP.printWarning(EC.TLC_FP_VALUE_ALREADY_ON_DISK, String.valueOf(value));
+					
+					// Contrary to the two if blocks below, this writes to disk once but decrements
+					// both counters.
+					tableReads--;
+					diskReads--;
+
+					outRAF.writeLong(fp);
+					diskWriteCnt.increment();
+		            
+					if (tableReads > 0) {
+						final long nextFP = itr.markNext();
+						assert nextFP > fp : nextFP + " > " + fp + " from table at pos " + itr.pos + " "
+								+ a.toString(itr.pos - 10L, itr.pos + 10L);
+						fp = nextFP;
+					}
+					if (diskReads > 0) {
+						final long nextValue = inRAF.readLong();
+						assert value < nextValue;
+						value = nextValue;
+					}
 				}
 				assert fp > EMPTY : "Wrote an invalid fingerprint to disk.";
 				

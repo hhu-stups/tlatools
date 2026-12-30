@@ -35,6 +35,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.nio.charset.Charset;
+import java.util.regex.Pattern;
 
 public class MonolithSpecExtractor {
 
@@ -61,7 +62,7 @@ public class MonolithSpecExtractor {
 				if (!config.isEmpty() && line.matches("====.*")) {
 					break;
 				}
-				if (config.isEmpty() && line.matches("-----*\\s*CONFIG\\s+" + configName + "\\s*-----*")) {
+				if (config.isEmpty() && line.matches("-----*\\s*CONFIG\\s+" + Pattern.quote(configName) + "\\s*-----*")) {
 					config += " "; // activate.
 					continue; // skip to next line/don't include marker.
 				}
@@ -75,7 +76,10 @@ public class MonolithSpecExtractor {
 	
 	public static NamedInputStream module(final File in, final String moduleName)
 			throws IOException {
-		final File out = FileUtil.createTempFile(moduleName + TLAConstants.Files.TLA_EXTENSION);
+		// Use only the base name for the temp file to avoid invalid paths on Windows
+		// when moduleName contains path separators (e.g. "d:\software\...\Scratch").
+		final String safeFileName = new File(moduleName).getName() + TLAConstants.Files.TLA_EXTENSION;
+		final File out = FileUtil.createTempFile(safeFileName);
 		final PrintWriter pw = new PrintWriter(new FileWriter(out));
 		try (BufferedReader reader = new BufferedReader(new FileReader(in))) {
 			boolean active = false;
@@ -86,7 +90,7 @@ public class MonolithSpecExtractor {
 					pw.println(line); // include end marker.
 					break;
 				}
-				if (!active && line.matches("-----*\\s*MODULE\\s+" + moduleName + "\\s*----*")) {
+				if (!active && line.matches("-----*\\s*MODULE\\s+" + Pattern.quote(moduleName) + "\\s*----*")) {
 					active = true;
 					pw.println(line); // include start marker.
 					continue;

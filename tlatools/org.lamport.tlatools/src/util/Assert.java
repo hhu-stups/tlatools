@@ -21,11 +21,15 @@ public class Assert
      * Unconditioned way to throw an exception
      * @param reason the explaining message to be enclosed into the exception
      */
+    //@ public exceptional_behavior
+    //@   signals_only RuntimeException;
     public static void fail(String reason) throws RuntimeException
     {
         throw new TLCRuntimeException(reason);
     }
 
+	//@ public exceptional_behavior
+	//@   signals_only RuntimeException;
 	public static void fail(String reason, SemanticNode expr) throws RuntimeException {
     	if (expr == null) {
     		// expr is null if Value#getSource returns null in Tool.
@@ -108,6 +112,18 @@ public class Assert
     public static void fail(int errorCode)
     {
         throw new TLCRuntimeException(errorCode, MP.getMessage(errorCode));
+    }
+
+    public static void check(boolean condition, String reason, SemanticNode expr, Context ctxt) throws RuntimeException
+    {
+        if (!condition) 
+        {
+	    	if (expr == null) {
+	    		fail(reason);
+	    	} else {
+	    		throw new TLCDetailedRuntimeException(reason, expr, ctxt);
+	    	}
+        }
     }
 
     /**

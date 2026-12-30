@@ -14,6 +14,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -116,7 +117,7 @@ public class TheoremNode extends LevelNode {
  * @see tla2sany.semantic.LevelNode#levelCheck(int)
  */
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (levelChecked >= iter) {return true ;} ;
     levelChecked = iter;
     LevelNode sub[] ;
@@ -127,7 +128,7 @@ public class TheoremNode extends LevelNode {
     else { sub = new LevelNode[1];} ;
     if (this.def != null) {sub[0] = this.def;}
     else {sub[0] = this.theoremExprOrAssumeProve;} ;
-    boolean retVal = levelCheckSubnodes(iter, sub);
+    boolean retVal = levelCheckSubnodes(iter, sub, errors);
 
     if  (this.theoremExprOrAssumeProve == null) { return retVal; } ;
       /*********************************************************************
@@ -176,7 +177,7 @@ public class TheoremNode extends LevelNode {
 //                  || (oanOp.getName() == OP_pfcase)))) {
 //      if(   (this.proof.level == TemporalLevel)
 //         && (this.theoremExprOrAssumeProve.level < TemporalLevel)) {
-//          errors.addError(
+//          errors.addMessage(
 //            stn.getLocation(),
 //            "Non-temporal theorem has temporal-level proof.");
 //          return false;
@@ -199,7 +200,8 @@ public class TheoremNode extends LevelNode {
        && (this.theoremExprOrAssumeProve.level == TemporalLevel)) {
      for (int i = 0; i < oan.ranges.length; i++) {
        if (oan.ranges[i].getLevel() != ConstantLevel) {
-         errors.addError(
+         errors.addMessage(
+                   ErrorCode.QUANTIFIED_TEMPORAL_PICK_FORMULA_WITH_NON_CONSTANT_BOUND,
                    oan.ranges[i].stn.getLocation(),
                    "Non-constant bound of temporal PICK.");
        }
@@ -210,7 +212,7 @@ public class TheoremNode extends LevelNode {
    * Added 3 Mar 2009.                                                     *
    ************************************************************************/
    if (this.theoremExprOrAssumeProve.level == TemporalLevel){
-       LevelCheckTemporal(this.proof);
+       LevelCheckTemporal(this.proof, errors);
    };
    return retVal;
   }
@@ -230,7 +232,7 @@ public class TheoremNode extends LevelNode {
   * the CASE statement.                                                    *
   * Added 4 Mar 2009.                                                      *
   *************************************************************************/
-  private final static void LevelCheckTemporal(ProofNode pn) {
+  private final static void LevelCheckTemporal(ProofNode pn, Errors errors) {
      /**********************************************************************
      * Return if this is not a NonLeafProof.                               *
      **********************************************************************/
@@ -262,7 +264,8 @@ public class TheoremNode extends LevelNode {
                  || (name == OP_witness)
                  || (name == OP_have) )
              && (oanode.getLevel() != ConstantLevel)) {
-                   errors.addError(
+                   errors.addMessage(
+                     ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE,
                      oanode.stn.getLocation(),
                      "Non-constant TAKE, WITNESS, or HAVE " +
                      "for temporal goal.");
@@ -273,14 +276,15 @@ public class TheoremNode extends LevelNode {
            * recursively call LevelCheckTemporal on its proof.             *
            ****************************************************************/
            if (oanode.getLevel() != ConstantLevel){
-               errors.addError(
+               errors.addMessage(
+                 ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE,
                  oanode.stn.getLocation(),
                  "Non-constant CASE for temporal goal.") ;
              };
-           LevelCheckTemporal(tnode.getProof()) ;
+           LevelCheckTemporal(tnode.getProof(), errors) ;
          } else
          if (name == OP_qed) {
-           LevelCheckTemporal(tnode.getProof()) ;
+           LevelCheckTemporal(tnode.getProof(), errors) ;
          }
        }; // if (oanode != null)
 
@@ -332,18 +336,18 @@ public class TheoremNode extends LevelNode {
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String res =
-             "\n*TheoremNode " + super.toString( depth ) +
+             "\n*TheoremNode " + super.toString( depth, errors ) +
             ((theoremExprOrAssumeProve != null)  ?
-              Strings.indent(2, theoremExprOrAssumeProve.toString(depth-1))
+              Strings.indent(2, theoremExprOrAssumeProve.toString(depth-1, errors))
                : "");
     if (def != null) {
       res = res + Strings.indent(
                       2,
                       "\n def: " +
-                      Strings.indent(2, this.def.toString(depth-1)));
+                      Strings.indent(2, this.def.toString(depth-1, errors)));
      } ;
     if (suffices) {
       res = res + Strings.indent(
@@ -355,7 +359,7 @@ public class TheoremNode extends LevelNode {
       res = res + Strings.indent(
                       2,
                       "\n proof: " +
-                      Strings.indent(2, this.proof.toString(depth-1)));
+                      Strings.indent(2, this.proof.toString(depth-1, errors)));
      } ;
     return res ;
   }
@@ -394,14 +398,14 @@ public class TheoremNode extends LevelNode {
 
   /* MR: This is the same as SymbolNode.exportDefinition. Exports the actual theorem content, not only a reference.
    */
-  public Element exportDefinition(Document doc, SymbolContext context) {
+  public Element exportDefinition(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     //makes sure that the we are creating an entry in the database
     if (!context.isTop_level_entry())
       throw new IllegalArgumentException("Exporting theorem ref "+getNodeRef()+" twice!");
     context.resetTop_level_entry();
 
     try {
-      Element e = getLevelElement(doc, context);
+      Element e = getLevelElement(doc, context, filter);
       // level
       try {
         Element l = appendText(doc,"level",Integer.toString(getLevel()));
@@ -428,7 +432,7 @@ public class TheoremNode extends LevelNode {
     return "TheoremNodeRef";
   }
 
-  protected Element getLevelElement(Document doc, tla2sany.xml.SymbolContext context) {
+  protected Element getLevelElement(Document doc, tla2sany.xml.SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("TheoremNode");
 
     //the theorem name is now contained in the definition, if it exists
@@ -436,24 +440,24 @@ public class TheoremNode extends LevelNode {
     if (def != null) {
       //if there is a definition, export it too
       Node d = doc.createElement("definition");
-      d.appendChild(def.export(doc, context));
+      d.appendChild(def.export(doc, context, filter));
       e.appendChild(d);
       assert( def.getBody() == getTheorem() ); //make sure theorem and definition body agree before export
     }
 
-    n.appendChild(getTheorem().export(doc,context));
+    n.appendChild(getTheorem().export(doc,context, filter));
     e.appendChild( n );
 
-    if (getProof() != null)  e.appendChild(getProof().export(doc,context));
+    if (getProof() != null)  e.appendChild(getProof().export(doc,context, filter));
     if (isSuffices()) e.appendChild(doc.createElement("suffices"));
     return e;
   }
 
   /* overrides LevelNode.export and exports a UID reference instad of the full version*/
   @Override
-  public Element export(Document doc, SymbolContext context) {
+  public Element export(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     // first add symbol to context
-    context.put(this, doc);
+    context.put(this, doc, filter);
     Element e = doc.createElement(getNodeRef());
     e.appendChild(appendText(doc,"UID",Integer.toString(myUID)));
     return e;

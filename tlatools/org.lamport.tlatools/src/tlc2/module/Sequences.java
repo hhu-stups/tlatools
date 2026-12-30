@@ -1,10 +1,12 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Sat 23 February 2008 at  9:53:48 PST by lamport
 //      modified on Fri Jun 29 23:58:36 PDT 2001 by yuanyu
 
 package tlc2.module;
 
+import tla2sany.semantic.ExprNode;
 import tlc2.output.EC;
 import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
@@ -12,12 +14,11 @@ import tlc2.tool.impl.TLARegistry;
 import tlc2.value.IBoolValue;
 import tlc2.value.ValueConstants;
 import tlc2.value.Values;
-import tlc2.value.impl.Applicable;
 import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.FunctionValue;
 import tlc2.value.impl.IntValue;
 import tlc2.value.impl.ModelValue;
-import tlc2.value.impl.OpLambdaValue;
-import tlc2.value.impl.OpRcdValue;
+import tlc2.value.impl.OpValue;
 import tlc2.value.impl.StringValue;
 import tlc2.value.impl.TupleValue;
 import tlc2.value.impl.UserObj;
@@ -199,13 +200,13 @@ public class Sequences extends UserObj implements ValueConstants
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "first", "SelectInSeq", "sequence",
                     Values.ppr(s.toString()) });
         }
-        if (!(test instanceof Applicable))
+        if (!(test instanceof FunctionValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "SelectInSeq", "function",
                     Values.ppr(test.toString()) });
         }
         int len = seq.size();
-        Applicable ftest = (Applicable) test;
+        FunctionValue ftest = (FunctionValue) test;
         Value[] args = new Value[1];
         for (int i = 0; i < len; i++)
         {
@@ -335,18 +336,18 @@ public class Sequences extends UserObj implements ValueConstants
         int len = seq.size();
         if (len == 0)
             return TupleValue.EmptyTuple;
-        if (!(test instanceof OpLambdaValue) && !(test instanceof OpRcdValue))
+        if (!(test instanceof OpValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "SelectSeq", "operator",
                     Values.ppr(test.toString()) });
         }
         ValueVec vals = new ValueVec();
-        Applicable ftest = (Applicable) test;
+        OpValue ftest = (OpValue) test;
         Value[] args = new Value[1];
         for (int i = 0; i < len; i++)
         {
             args[0] = seq.elems[i];
-            Value val = ftest.apply(args, EvalControl.Clear);
+            Value val = ftest.eval(args, EvalControl.Clear);
             if (val instanceof IBoolValue)
             {
                 if (((BoolValue) val).val)
@@ -410,10 +411,26 @@ public class Sequences extends UserObj implements ValueConstants
         return true;
     }
 
+    // THEOREM ESE_SeqEmptyFinite ==
+    //   ASSUME NEW S, S = {}
+    //   PROVE  IsFiniteSet(Seq(S))
     @Override
     public final boolean isFinite()
     {
-        return this.size != Integer.MAX_VALUE;
+        return this.size != Integer.MAX_VALUE
+                || (this.range.isFinite() && this.range.isEmpty());
+    }
+
+    // THEOREM ASSUME NEW S
+    //         PROVE  Seq(S) # {}
+    //
+    // The witness is <<>> \in Seq(S): the empty sequence is shorter than any
+    // bound this.size >= 0 and has no element that would have to be in
+    // this.range, i.e. member above returns true for it.
+    @Override
+    public final boolean isEmpty()
+    {
+        return this.size < 0;
     }
 
     @Override
@@ -443,13 +460,13 @@ public class Sequences extends UserObj implements ValueConstants
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "first", "Insert", "sequence",
                     Values.ppr(s.toString()) });
         }
-        if (!(test instanceof Applicable))
+        if (!(test instanceof FunctionValue))
         {
-            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "SubSeq", "function",
+            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "Insert", "function",
                     Values.ppr(test.toString()) });
         }
         int len = seq.size();
-        Applicable ftest = (Applicable) test;
+        FunctionValue ftest = (FunctionValue) test;
         Value[] args = new Value[2];
         args[0] = v;
         Value[] values = new Value[len + 1];
@@ -486,4 +503,16 @@ public class Sequences extends UserObj implements ValueConstants
         return new TupleValue(values);
     }
 
+	@Override
+	public String getNonEnumerableErrorMsg(final ExprNode exprNode) {
+		return String.format(
+				"TLC encountered the non-enumerable quantifier bound\n%1$s\n%2$s\n"
+				+ "In TLA+, Seq(S) represents the set of all finite sequences whose elements come from the set S. Even when S\n"
+				+ "is a finite set, the number of possible sequences in Seq(S) is unbounded because sequences can have any\n"
+				+ "finite length (e.g., length 0, 1, 2, and so on). As a result, TLC cannot evaluate expressions that\n"
+				+ "universally (\\A) or existentially (\\E) quantify over %1$s, because this would require checking an\n"
+				+ "infinite number of cases. Note that for a finite set of sequences s, TLC handles s \\subseteq Seq(S).\n"
+				+ "See https://explain.tlapl.us/seq-unenumerable for additional details.",
+				Values.ppr(this.toString()), exprNode.toString());
+	}
 }

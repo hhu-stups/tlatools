@@ -30,6 +30,8 @@ import java.util.Random;
 
 import org.eclipse.lsp4j.debug.Variable;
 
+import com.google.gson.annotations.SerializedName;
+
 import tlc2.value.impl.Enumerable;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.RecordValue;
@@ -38,8 +40,11 @@ import tlc2.value.impl.TupleValue;
 import tlc2.value.impl.Value;
 import util.UniqueString;
 
-public class DebugTLCVariable extends Variable implements tlc2.value.impl.TLCVariable {
-	
+public class DebugTLCVariable extends Variable implements tlc2.value.impl.TLCVariable, Comparable<DebugTLCVariable> {
+
+	@SerializedName("__vscodeVariableMenuContext")
+	private String vscodeVariableMenuContext;
+
 	private transient Value tlcValue;
 	
 	public DebugTLCVariable(UniqueString lhs) {
@@ -52,6 +57,14 @@ public class DebugTLCVariable extends Variable implements tlc2.value.impl.TLCVar
 	
 	public DebugTLCVariable(Value value) {
 		this.setName(value.toString());
+	}
+
+	public void setVscodeVariableMenuContext(String context) {
+		this.vscodeVariableMenuContext = context;
+	}
+
+	public String getVscodeVariableMenuContext() {
+		return this.vscodeVariableMenuContext;
 	}
 
 	@Override
@@ -83,5 +96,22 @@ public class DebugTLCVariable extends Variable implements tlc2.value.impl.TLCVar
 	@Override
 	public Value getTLCValue() {
 		return tlcValue;
+	}
+
+	@Override
+	public int compareTo(DebugTLCVariable other) {
+		if (getName().compareTo(other.getName()) != 0) {
+			return getName().compareTo(other.getName());
+		}
+		if (getType().compareTo(other.getType()) != 0) {
+			return getType().compareTo(other.getType());
+		}
+		if (getValue().compareTo(other.getValue()) != 0) {
+			return getValue().compareTo(other.getValue());
+		}
+		// We do *not* compare tlcValue here for two reasons:
+		// 1. tlcValue is marked transient, and, thus, might be null
+		// 2. tlcValues representing infinite domains throw an exception when compared
+		return 0;
 	}
 }

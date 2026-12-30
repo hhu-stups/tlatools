@@ -12,10 +12,10 @@ EXTENDS Naturals, TLC
      end algorithm                                                         
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-33bbd786fd9a21815a80c1c8d918b5c0
-VARIABLES x, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "a551c6d" /\ chksum(tla) = "ebecf3f")
+VARIABLES pc, x
 
-vars == << x, pc >>
+vars == << pc, x >>
 
 Init == (* Global variables *)
         /\ x = 0
@@ -42,5 +42,15 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-d8f87f4745585bbecc6137f522211233
+\* END TRANSLATION
+
+HalfWay == x = 5
+
+CrossFive == x = 4 /\ x' = 5
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["HalfWay"] = 1
+       /\ p["CrossFive"] = 1
+
 =============================================================================

@@ -118,7 +118,7 @@ public class TLAExpr
      * a vector of vectors of TLAToken objects.  Each 
      * subvector contains the tokens in one line of the expression.
      */
-    public Vector tokens       = new Vector(4);
+    public Vector<Vector<TLAToken>> tokens       = new Vector<Vector<TLAToken>>(4);
     public TLAToken[] anchorTokens = null;
     public int[]      anchorTokCol = null;
     
@@ -502,7 +502,7 @@ public class TLAExpr
             Vector line = (Vector) this.tokens.elementAt(i) ;
             int j = 0 ;
             while (j < line.size())
-              { newline.add(((TLAToken) line.elementAt(j)).Clone()) ;
+              { newline.add(new TLAToken((TLAToken) line.elementAt(j)));
                 j = j + 1 ;
               } ;
             result.tokens.add(newline) ;
@@ -1217,6 +1217,8 @@ public class TLAExpr
                                (result, 2)).string.equals(":") 
                            || this.tokenAt(this.stepCoord
                                (result, 2)).string.equals("|->") 
+                           || this.tokenAt(this.stepCoord
+                               (result, 2)).string.equals("↦") 
                          )
                      )
                    { result = this.stepCoord(result, 3); }

@@ -28,6 +28,7 @@ package tlc2.tool;
 import java.util.HashSet;
 import java.util.Iterator;
 
+import tla2sany.semantic.Errors;
 import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.LevelNode;
 import tla2sany.semantic.OpDefNode;
@@ -45,6 +46,12 @@ public abstract class Specs {
 	 */
 	public static int getLevel(LevelNode expr, Context c)
 	{
+	    return getLevel(expr, c, true);
+	}
+
+	/** Computes the level with the requested cutoff for branching contexts. */
+	public static int getLevel(LevelNode expr, Context c, boolean cutoff)
+	{
 	    HashSet<SymbolNode> lpSet = expr.getLevelParams();
 	    if (lpSet.isEmpty())
 	        return expr.getLevel();
@@ -54,17 +61,17 @@ public abstract class Specs {
 	    while (iter.hasNext())
 	    {
 	        SymbolNode param = (SymbolNode) iter.next();
-	        Object res = c.lookup(param, true);
+	        Object res = c.lookup(param, cutoff);
 	        if (res != null)
 	        {
 	            if (res instanceof LazyValue)
 	            {
 	                LazyValue lv = (LazyValue) res;
-	                int plevel = getLevel((LevelNode) lv.expr, lv.con);
+	                int plevel = getLevel((LevelNode) lv.expr, lv.con, cutoff);
 	                level = (plevel > level) ? plevel : level;
 	            } else if (res instanceof OpDefNode)
 	            {
-	                int plevel = getLevel((LevelNode) res, c);
+	                int plevel = getLevel((LevelNode) res, c, cutoff);
 	                level = (plevel > level) ? plevel : level;
 	            }
 	        }
@@ -85,7 +92,7 @@ public abstract class Specs {
 	    while (!subs.isEmpty())
 	    {
 	        SubstInNode sn = (SubstInNode) subs.car();
-	        res = new SubstInNode(sn.stn, sn.getSubsts(), res, sn.getInstantiatingModule(), sn.getInstantiatedModule());
+	        res = new SubstInNode(sn, res, new Errors());
 	        subs = subs.cdr();
 	    }
 	    return res;

@@ -10,9 +10,9 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 
-public class TLCStateVec implements Cloneable, Serializable {
-  private TLCState[] elementData;
-  private int elementCount;
+public class TLCStateVec implements Serializable {
+  private /*@ spec_public */ TLCState[] elementData;
+  private /*@ spec_public */ int elementCount;
          
   public TLCStateVec() { this(10); }
 
@@ -34,9 +34,10 @@ public class TLCStateVec implements Cloneable, Serializable {
 
   public final int size() { return this.elementCount; }
 
+  //@ requires 0 <= elementCount && elementCount <= elementData.length;
   public final void ensureCapacity(int minCapacity) { 
     if (elementData.length < minCapacity) {
-      int newCapacity = elementData.length + elementData.length;
+      int newCapacity = (int) Math.min(2L * elementData.length, Integer.MAX_VALUE - 8);
       if (newCapacity < minCapacity) {
 	newCapacity = minCapacity;
       }

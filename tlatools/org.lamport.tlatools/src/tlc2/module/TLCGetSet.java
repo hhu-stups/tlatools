@@ -36,6 +36,8 @@ import java.util.TimeZone;
 import java.util.stream.Collectors;
 
 import tla2sany.semantic.ExprOrOpArgNode;
+import tla2sany.semantic.OpDeclNode;
+import tla2sany.semantic.OpDefNode;
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.overrides.Evaluation;
@@ -51,6 +53,7 @@ import tlc2.tool.impl.Tool;
 import tlc2.util.Context;
 import tlc2.util.IdThread;
 import tlc2.util.Vect;
+import tlc2.util.statistics.CountDistinct;
 import tlc2.value.ValueConstants;
 import tlc2.value.Values;
 import tlc2.value.impl.BoolValue;
@@ -65,13 +68,6 @@ import util.UniqueString;
 
 public class TLCGetSet implements ValueConstants {
 
-	public static Value narrowToIntValue(final long value) {
-        if ((int)value != value) {
-        	return IntValue.ValNegOne;
-        }
-        return IntValue.gen((int) value);
-	}
-
 	// TLCSet(..)
 	private static final UniqueString EXIT = UniqueString.uniqueStringOf("exit");
 	private static final UniqueString PAUSE = UniqueString.uniqueStringOf("pause");
@@ -79,11 +75,19 @@ public class TLCGetSet implements ValueConstants {
 	// TLCGet(..)
 	private static final UniqueString CONFIG = UniqueString.uniqueStringOf("config");
 	private static final UniqueString SPEC = UniqueString.uniqueStringOf("spec");
-	private static final UniqueString ACTION = UniqueString.uniqueStringOf("action");
+	private static final UniqueString COVERAGE = UniqueString.uniqueStringOf("coverage");
+	public static final UniqueString ACTION = UniqueString.uniqueStringOf("action");
 	public static final UniqueString INSTALL = UniqueString.uniqueStringOf("install");
+	public static final UniqueString ID = UniqueString.uniqueStringOf("id");
 
 	public static final UniqueString BEHAVIOR = UniqueString.of("behavior");
 	public static final UniqueString ALL_VALUES = UniqueString.of("all");
+	public static final UniqueString ALL_NAMED_VALUES = UniqueString.of("all:named");
+
+	// String keys starting with this prefix are mapped to per-worker named
+	// registers (Map<UniqueString, IValue> in each IdThread), avoiding the
+	// array-sizing overhead of integer-indexed registers.
+	public static final String NAMED_REGISTER_PREFIX = "s:";
 	
 	public static final UniqueString MODE = UniqueString.uniqueStringOf("mode");
 	public static final UniqueString DEADLOCK = UniqueString.uniqueStringOf("deadlock");
@@ -93,19 +97,25 @@ public class TLCGetSet implements ValueConstants {
 	public static final UniqueString TRACES = UniqueString.uniqueStringOf("traces");
 	public static final UniqueString DEPTH = UniqueString.uniqueStringOf("depth");
 	public static final UniqueString ARIL = UniqueString.uniqueStringOf("aril");
+	public static final UniqueString SCHED = UniqueString.uniqueStringOf("sched");
 	
 	public static final UniqueString REVISION = UniqueString.uniqueStringOf("revision");
 	public static final UniqueString REV_TIMESTAMP = UniqueString.uniqueStringOf("timestamp");
 	public static final UniqueString REV_DATE = UniqueString.uniqueStringOf("date");
-	public static final UniqueString REV_COUNT = UniqueString.uniqueStringOf("count");
+	public static final UniqueString COUNT = UniqueString.uniqueStringOf("count");
 	public static final UniqueString REV_TAG = UniqueString.uniqueStringOf("tag");
+	public static final UniqueString REV_CALVER = UniqueString.uniqueStringOf("calver");
 	
 	private static final UniqueString SPEC_IMPLIEDINITS = UniqueString.of("impliedinits");
+	private static final UniqueString SPEC_IMPLIEDACTIONS = UniqueString.of("impliedactions");
 	private static final UniqueString SPEC_INVARIANTS = UniqueString.of("invariants");
 	private static final UniqueString SPEC_IMPLIEDTEMPORALS = UniqueString.of("impliedtemporals");
 	private static final UniqueString SPEC_TERMPORALS = UniqueString.of("temporals");
 	public static final UniqueString SPEC_ACTIONS = UniqueString.of("actions");
 	private static final UniqueString SPEC_INITS = UniqueString.of("inits");
+	private static final UniqueString SPEC_VARS = UniqueString.of("variables");
+	private static final UniqueString SPEC_ACTION_CONSTRAINTS = UniqueString.of("actionconstraints");
+	private static final UniqueString SPEC_CONSTRAINTS = UniqueString.of("constraints");
 
 	// TLCGet(..)
 	// BFS & Simulation mode
@@ -132,9 +142,16 @@ public class TLCGetSet implements ValueConstants {
 	
 	// BFS: The number of distinct states.
 	public static final UniqueString DISTINCT = UniqueString.uniqueStringOf("distinct");
+	// BFS: The number of initial states.
+	public static final UniqueString INITIAL = UniqueString.uniqueStringOf("initial");
 	// BFS: The number of unexplored distinct states.
 	public static final UniqueString QUEUE = UniqueString.uniqueStringOf("queue");
-
+	// Simulation: The number of times the simulator picked a disabled action.
+	public static final UniqueString RETRIES = UniqueString.uniqueStringOf("retries");
+	// Simulation: The number of times the simulator picked a disabled action.
+	public static final UniqueString DISTINCT_VALUES = UniqueString.uniqueStringOf("distinctvalues");
+	public static final UniqueString LEVEL_MEAN = UniqueString.uniqueStringOf("levelmean");
+	public static final UniqueString LEVEL_VARIANCE = UniqueString.uniqueStringOf("levelvariance");
 	
 	public static final long serialVersionUID = 20210330L;
 
@@ -240,7 +257,7 @@ public class TLCGetSet implements ValueConstants {
 				if (TLCGlobals.mainChecker != null) {
 					return TLCGlobals.mainChecker.getStatistics();
 				} else if (TLCGlobals.simulator != null) {
-					return TLCGlobals.simulator.getStatistics();
+					return TLCGlobals.simulator.getStatistics(s0);
 				}
 			} catch (NullPointerException npe) {
 				throw new EvalException(EC.TLC_MODULE_TLCGET_UNDEFINED, String.valueOf(sv.val));
@@ -275,13 +292,13 @@ public class TLCGetSet implements ValueConstants {
 			/*
 			 * Add operator `TLC!TLCGet("revision")`.
 			 */
-			final UniqueString[] n = new UniqueString[4];
+			final UniqueString[] n = new UniqueString[5];
 			final Value[] v = new Value[n.length];
 			
-			n[0] = TLCGetSet.REV_COUNT;
-			v[0] = IntValue.gen(TLCGlobals.getSCMCommits());
+			n[0] = TLCGetSet.COUNT;
+			v[0] = IntValue.gen(TLCGlobals.Version.scmCommits());
 			
-			final Date buildDate = TLCGlobals.getBuildDate();
+			final Date buildDate = TLCGlobals.Version.buildDate();
 			// This suffers from the year 2038 problem
 			// (https://en.wikipedia.org/wiki/Year_2038_problem). By then, somebody please
 			// properly implement support for TLC's tlc2.util.BigInt.
@@ -294,21 +311,24 @@ public class TLCGetSet implements ValueConstants {
 			v[2] = new StringValue(df.format(buildDate));
 			
 			n[3] = TLCGetSet.REV_TAG;
-			v[3] = new StringValue(TLCGlobals.getRevisionOrDev());
+			v[3] = new StringValue(TLCGlobals.Version.revisionOrDev());
+
+			n[4] = TLCGetSet.REV_CALVER;
+			v[4] = new StringValue(TLCGlobals.Version.number());
 
 			return new RecordValue(n, v, false);
 		} else if (SPEC == sv.val) {
 			/*
 			 * Add operator `TLC!TLCGet("spec")`.
 			 */
-			final UniqueString[] n = new UniqueString[6];
+			final UniqueString[] n = new UniqueString[10];
 			final Value[] v = new Value[n.length];
 
 			// Inits as found by spec processing.
 			final List<Value> l = new ArrayList<>();
 			final Vect<Action> inits = tool.getInitStateSpec();
 			for (int i = 0; i < inits.size(); i++) {
-				l.add(new RecordValue(inits.elementAt(i)));
+				l.add(init2Value(inits.elementAt(i)));
 			}
 			n[0] = SPEC_INITS;
 			v[0] = new SetEnumValue(new ValueVec(l), false);
@@ -316,24 +336,44 @@ public class TLCGetSet implements ValueConstants {
 			// Actions as found by spec processing. For a sub-action with non-zero arity,
 			// TLC has multiple copies.
 			n[1] = SPEC_ACTIONS;
-			v[1] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getActions()).stream()
-					.map(a -> new RecordValue(a)).collect(Collectors.toList())), false);
+			v[1] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getActions()).stream().map(TLCGetSet::action2Value)
+					.collect(Collectors.toList())), false);
 
 			n[2] = SPEC_TERMPORALS;
 			v[2] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getTemporals()).stream()
-					.map(a -> new RecordValue(a)).collect(Collectors.toList())), false);
-			
+					.map(TLCGetSet::property2Value).collect(Collectors.toList())), false);
+
 			n[3] = SPEC_INVARIANTS;
 			v[3] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getInvariants()).stream()
-					.map(a -> new RecordValue(a)).collect(Collectors.toList())), false);
-			
+					.filter(a -> !a.isInternal()).map(TLCGetSet::property2Value).collect(Collectors.toList())), false);
+
 			n[4] = SPEC_IMPLIEDINITS;
 			v[4] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getImpliedInits()).stream()
-					.map(a -> new RecordValue(a)).collect(Collectors.toList())), false);
-			
+					.map(TLCGetSet::property2Value).collect(Collectors.toList())), false);
+
+			n[9] = SPEC_IMPLIEDACTIONS;
+			v[9] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getImpliedActions()).stream()
+					.map(TLCGetSet::property2Value).collect(Collectors.toList())), false);
+
 			n[5] = SPEC_IMPLIEDTEMPORALS;
 			v[5] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getImpliedTemporals()).stream()
-					.map(a -> new RecordValue(a)).collect(Collectors.toList())), false);
+					.map(TLCGetSet::property2Value).collect(Collectors.toList())), false);
+
+			n[6] = SPEC_VARS;
+			v[6] = new SetEnumValue(new ValueVec(Arrays.asList(tool.getSpecProcessor().getVariablesNodes()).stream()
+					.map(TLCGetSet::variable2Value).collect(Collectors.toList())), false);
+
+			n[7] = SPEC_ACTION_CONSTRAINTS;
+			v[7] = new SetEnumValue(new ValueVec(
+					Arrays.asList(tool.getActionConstraints()).stream().map(expr -> expr.getToolObject(tool.getId()))
+							.map(TLCGetSet::constraint2Value).collect(Collectors.toList())),
+					false);
+
+			n[8] = SPEC_CONSTRAINTS;
+			v[8] = new SetEnumValue(new ValueVec(
+					Arrays.asList(tool.getModelConstraints()).stream().map(expr -> expr.getToolObject(tool.getId()))
+							.map(TLCGetSet::constraint2Value).collect(Collectors.toList())),
+					false);
 			
 			return new RecordValue(n, v, false);
 		} else if (LEVEL == sv.val) {
@@ -388,9 +428,9 @@ public class TLCGetSet implements ValueConstants {
 				have more confidence in its usefulness.
 			 */
 			if (s0 == null || s0.getAction() == null) {
-				return new RecordValue(Action.UNKNOWN, Context.Empty);
+				return new RecordValue(Action.UNKNOWN);
 			} else {
-				return new RecordValue(s0.getAction(), s0.getAction().con);
+				return new RecordValue(s0.getAction());
 			}
 		} else if (ALL_VALUES == sv.val) {
 			/*
@@ -403,13 +443,47 @@ public class TLCGetSet implements ValueConstants {
              * TLCGet("all") ==
              *    [ i \in I |-> 
              *       [ w \in W |-> 
-             *         Eval(w, TLCGet(i) ] ]
+             *         Eval(w, TLCGet(i)) ] ]
 			 */
 			if (TLCGlobals.mainChecker != null) {
 				return TLCGlobals.mainChecker.getAllValues();
 			} else if (TLCGlobals.simulator != null) {
 				return TLCGlobals.simulator.getAllValues();
 			}
+		} else if (ALL_NAMED_VALUES == sv.val) {
+			/*
+			 * - Let  W  be the set  1..TLCGet("config").worker
+             * - Let  Eval(w, Op)  be an operator that evaluates the given operator  Op  
+             *   in the context of the w-th worker  s.t.  w \in W  .
+             * - Let  K  be the set of (strings)  k  that appear in all  TLCSet(k, v)
+             *   where k starts with "s:" (named registers) throughout a spec.
+             * 
+             * TLCGet("all:named") ==
+             *    [ k \in K |->
+             *       [ w \in W |->
+             *         Eval(w, TLCGet(k)) ] ]
+			 */
+			if (TLCGlobals.mainChecker != null) {
+				return TLCGlobals.mainChecker.getAllNamedRegisterValues();
+			} else if (TLCGlobals.simulator != null) {
+				return TLCGlobals.simulator.getAllNamedRegisterValues();
+			}
+		} else if (sv.val.toString().startsWith(NAMED_REGISTER_PREFIX)) {
+			Thread th = Thread.currentThread();
+			Value res = null;
+			if (th instanceof IdThread) {
+				res = (Value) ((IdThread) th).getNamedRegister(sv.val);
+			} else if (TLCGlobals.mainChecker != null) {
+				res = (Value) TLCGlobals.mainChecker.getNamedValue(0, sv.val);
+			} else if (TLCGlobals.simulator != null) {
+				res = (Value) TLCGlobals.simulator.getLocalNamedValue(sv.val);
+			}
+			if (res == null) {
+				throw new EvalException(EC.TLC_MODULE_TLCGET_UNDEFINED, String.valueOf(sv.val));
+			}
+			return res;
+		} else if (sv.val.startsWith("-D")) {
+			return new StringValue(System.getProperty(sv.val.substring(2), sv.val.toString()));
 		}
 		throw new EvalException(EC.TLC_MODULE_TLCGET_UNDEFINED, String.valueOf(sv.val));
 	}
@@ -460,9 +534,74 @@ public class TLCGetSet implements ValueConstants {
 					}
 				}
 				return BoolValue.ValTrue;
+			} else if (sv.val.toString().startsWith(NAMED_REGISTER_PREFIX)) {
+				Thread th = Thread.currentThread();
+				if (th instanceof IdThread) {
+					((IdThread) th).setNamedRegister(sv.val, val);
+				} else if (TLCGlobals.mainChecker != null) {
+					TLCGlobals.mainChecker.setAllNamedValues(sv.val, val);
+				} else if (TLCGlobals.simulator != null) {
+					TLCGlobals.simulator.setAllNamedValues(sv.val, val);
+				}
+				return BoolValue.ValTrue;
+			} else if (sv.val.startsWith("-D")) {
+				System.setProperty(sv.val.substring(2), val.toString());
+				return BoolValue.ValTrue;
 			}
 		}
 		throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR,
 				new String[] { "first", "TLCSet", "nonnegative integer", Values.ppr(vidx.toString()) });
+	}
+	
+	private static Value action2Value(final Action a) {
+		if (a.cm.hasValues()) {
+			final RecordValue coverage = new RecordValue(new UniqueString[] { GENERATED, DISTINCT }, new Value[] {
+					IntValue.narrowToIntValue(a.cm.getPrimary()), IntValue.narrowToIntValue(a.cm.getSecondary()) },
+					false);
+			return new RecordValue(a, COVERAGE, coverage);
+		}
+		return new RecordValue(a);
+	}
+	
+	private static Value init2Value(final Action a) {
+		if (a.cm.hasValues()) {
+			final RecordValue coverage = new RecordValue(new UniqueString[] { GENERATED, DISTINCT },
+					new Value[] { IntValue.narrowToIntValue(a.cm.getPrimary() + a.cm.getSecondary()),
+							IntValue.narrowToIntValue(a.cm.getPrimary()) },
+					false);
+
+			return new RecordValue(a, COVERAGE, coverage);
+		}
+		return new RecordValue(a);
+	}
+	
+	private static Value property2Value(final Action a) {
+		if (a.cm.hasValues()) {
+			final CostModel cm = a.cm.getChild();
+			final RecordValue coverage = new RecordValue(new UniqueString[] { COUNT },
+					new Value[] { IntValue.narrowToIntValue(cm.getPrimary()) },
+					false);
+
+			return new RecordValue(a, COVERAGE, coverage);
+		}
+		return new RecordValue(a);
+	}
+
+	private static Value variable2Value(final OpDeclNode odn) {
+		final CountDistinct cd = odn.getCountDistinct();
+		if (cd != null) {
+			final RecordValue coverage = new RecordValue(new UniqueString[] { DISTINCT },
+					new Value[] { IntValue.narrowToIntValue(cd.count()) }, false);
+			return new RecordValue(odn, COVERAGE, coverage);
+		}
+		return new RecordValue(odn);
+	}
+
+	private static RecordValue constraint2Value(Object o) {
+		if (o instanceof OpDefNode) {
+			return new RecordValue((OpDefNode) o);
+		} else {
+			return new RecordValue((Action) o);
+		}
 	}
 }

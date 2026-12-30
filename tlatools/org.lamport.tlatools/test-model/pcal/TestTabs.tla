@@ -16,10 +16,10 @@ l:  x := IF /\ \A i \in {1} : 1 + 1 = 2
     assert x = 1 ;
   end algorithm
 *)
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-df86b294351f95a8207d12196b3732f0
-VARIABLES x, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "fc3ea28a" /\ chksum(tla) = "5d92a104")
+VARIABLES pc, x
 
-vars == << x, pc >>
+vars == << pc, x >>
 
 Init == (* Global variables *)
         /\ x = 0
@@ -47,5 +47,5 @@ Spec == Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-ec3da753015679c262e945265fc700f9
+\* END TRANSLATION
 =============================================================================

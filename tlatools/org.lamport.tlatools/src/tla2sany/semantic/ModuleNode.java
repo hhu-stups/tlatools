@@ -21,6 +21,8 @@ import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.w3c.dom.Document;
@@ -225,18 +227,18 @@ public class ModuleNode extends SymbolNode {
     * MCParser though.                                                     *
     ***********************************************************************/
 
-  Vector recursiveDecls = new Vector(8);
     /***********************************************************************
     * Contains the list of OpDefNode objects created by processing         *
     * RECURSIVE statements, in the order in which they were created.       *
     ***********************************************************************/
+  final Vector<OpDefNode> recursiveDecls = new Vector<>(8);
 
-  Vector<OpDefNode> opDefsInRecursiveSection = new Vector<>(16);
     /***********************************************************************
     * The list of all OpDefNode objects opd in this module, and in any     *
     * inner modules, with opd.recursiveSection >= 0.  (See the comments    *
     * for OpDefNode.recursiveSection to see what this field means.)        *
     ***********************************************************************/
+  final Vector<OpDefNode> opDefsInRecursiveSection = new Vector<>(16);
 
   int nestingLevel ;
     /***********************************************************************
@@ -307,22 +309,28 @@ public class ModuleNode extends SymbolNode {
   * uniquestr in ModuleNode mn, one calls                                  *
   * mn.getContext().getSymbol(uniquestr).                                  *
   *************************************************************************/
-  private Vector assumptionVec = new Vector();  // Vector of AssumeNodes
-  private Vector theoremVec    = new Vector();  // Vector of TheoremNodes
-  private Vector instanceVec   = new Vector();  // Vector of InstanceNodes
+  private final Vector<AssumeNode> assumptionVec = new Vector<>();
+  private final Vector<TheoremNode> theoremVec = new Vector<>();
+  private final Vector<InstanceNode> instanceVec = new Vector<>();
 
-  private Vector topLevelVec   = new Vector();
     /***********************************************************************
     * A vector containing all the entries in the preceding three vectors,  *
     * plus all top-level UseOrHideNode nodes, in the order in which they   *
     * appear in the module.                                                *
     ***********************************************************************/
+  private final Vector<SemanticNode> topLevelVec   = new Vector<>();
 
-  Vector recursiveOpDefNodes = new Vector();
+  /***********************************************************************
+  * A vector of all records in the order in which they are defined       *
+  * in the module.                             *
+  ***********************************************************************/
+  private final Vector<OpApplNode> recordVec = new Vector<>();
+
     /***********************************************************************
     * A vector of all OpDefNodes for operators declared in RECURSIVE       *
     * statements--even within LET expressions.                             *
     ***********************************************************************/
+  final Vector<OpDefNode> recursiveOpDefNodes = new Vector<>();
 
   // Invoked only in Generator
   public ModuleNode(UniqueString us, Context ct, TreeNode stn) {
@@ -355,7 +363,7 @@ public class ModuleNode extends SymbolNode {
 	  return definitions;
   }
 
-  public final void createExtendeeArray(Vector<ModuleNode> extendeeVec) {
+  public final void createExtendeeArray(final Vector<ModuleNode> extendeeVec) {
     /***********************************************************************
     * This is called by Generator.processExtendsList to set the            *
     * ModuleNode's extendees field, which never seems to be used.          *
@@ -376,10 +384,10 @@ public class ModuleNode extends SymbolNode {
   public final OpDeclNode[] getConstantDecls() {
     if (constantDecls != null) return constantDecls;
 
-    Vector<SemanticNode> contextVec = ctxt.getConstantDecls();
+    final Vector<OpDeclNode> contextVec = ctxt.getConstantDecls();
     constantDecls = new OpDeclNode[contextVec.size()];
     for (int i = 0, j = constantDecls.length - 1; i < constantDecls.length; i++) {
-      constantDecls[j--] = (OpDeclNode)contextVec.elementAt(i);
+      constantDecls[j--] = contextVec.elementAt(i);
     }
     return constantDecls;
   }
@@ -392,10 +400,10 @@ public class ModuleNode extends SymbolNode {
    public final OpDeclNode[] getVariableDecls() {
     if (variableDecls != null) return variableDecls;
 
-    Vector<SemanticNode> contextVec = ctxt.getVariableDecls();
+    final Vector<OpDeclNode> contextVec = ctxt.getVariableDecls();
     variableDecls = new OpDeclNode[contextVec.size()];
     for (int i = 0, j = variableDecls.length - 1; i < variableDecls.length; i++) {
-      variableDecls[j--] = (OpDeclNode)contextVec.elementAt(i);
+      variableDecls[j--] = contextVec.elementAt(i);
     }
     return variableDecls;
   }
@@ -412,10 +420,10 @@ public class ModuleNode extends SymbolNode {
    */
   public final OpDefNode[] getOpDefs() {
     if (opDefs != null) return opDefs;
-    Vector contextVec = ctxt.getOpDefs();
+    final Vector<OpDefNode> contextVec = ctxt.getOpDefs();
     opDefs = new OpDefNode[contextVec.size()];
     for (int i = 0, j = opDefs.length - 1; i < opDefs.length; i++) {
-        opDefs[j--] = (OpDefNode)contextVec.elementAt(i);
+        opDefs[j--] = contextVec.elementAt(i);
     }
     return opDefs;
   }
@@ -425,7 +433,7 @@ public class ModuleNode extends SymbolNode {
   }
 
   public final OpDefNode getOpDef(final UniqueString name) {
-	  return Stream.of(getOpDefs()).filter(o -> o.getName() == name).findFirst().orElse(null);
+	  return Stream.of(getOpDefs()).filter(o -> o.getName().equals(name)).findFirst().orElse(null);
   }
 
   /*************************************************************************
@@ -436,11 +444,11 @@ public class ModuleNode extends SymbolNode {
   *************************************************************************/
   public final ThmOrAssumpDefNode[] getThmOrAssDefs() {
     if (thmOrAssDefs != null) return thmOrAssDefs;
-    Vector contextVec = ctxt.getThmOrAssDefs();
+    final Vector<ThmOrAssumpDefNode> contextVec = ctxt.getThmOrAssDefs();
     thmOrAssDefs = new ThmOrAssumpDefNode[contextVec.size()];
     for (int i = 0, j = thmOrAssDefs.length - 1;
                            i < thmOrAssDefs.length; i++) {
-        thmOrAssDefs[j--] = (ThmOrAssumpDefNode) contextVec.elementAt(i);
+        thmOrAssDefs[j--] = contextVec.elementAt(i);
     }
     return thmOrAssDefs;
   }
@@ -486,12 +494,23 @@ public class ModuleNode extends SymbolNode {
   public final ModuleNode[] getInnerModules() {
     if ( modDefs != null ) return modDefs;
 
-    Vector v = ctxt.getModDefs();
+    final Vector<ModuleNode> v = ctxt.getModDefs();
     modDefs = new ModuleNode[v.size()];
     for (int i = 0; i < modDefs.length; i++) {
-      modDefs[i] = (ModuleNode)v.elementAt(i);
+      modDefs[i] = v.elementAt(i);
     }
     return modDefs;
+  }
+
+  /**
+   * Returns the array of Records that are part of this module.
+   */
+  public final OpApplNode[] getRecords() {
+    OpApplNode[] records = new OpApplNode[recordVec.size()];
+    for (int i = 0; i< recordVec.size(); i++) {
+    	records[i] = recordVec.elementAt(i);
+    }
+    return records;
   }
 
   /**
@@ -537,6 +556,22 @@ public class ModuleNode extends SymbolNode {
     return topLevel;
   }
 
+  /**
+   * Generates a plausible definition name that is not already in use in the
+   * context viewable from this module root.
+   *
+   * @param pattern A base pattern in which a number can be interpolated.
+   * @return A name that is unique within the context of the module.
+   */
+  public String generateUnusedName(String pattern) {
+    Context definedNames = this.getContext();
+    String unusedName = null;
+    do {
+      long suffix = System.currentTimeMillis();
+      unusedName = String.format(pattern, Long.toString(suffix));
+    } while (definedNames.occurSymbol(unusedName));
+    return unusedName;
+  }
 
   /**
  * @return the isInstantiated
@@ -566,6 +601,11 @@ public boolean isStandard() {
  */
 public void setStandard(boolean isStandard) {
 	this.isStandard = isStandard;
+}
+
+final OpApplNode addRecord(OpApplNode r) {
+	recordVec.addElement(r);
+	return r;
 }
 
 final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
@@ -665,7 +705,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
    * Just a stub method; one cannot resolve against a ModuleNode.
    * This method is here only to satisfy the SymbolNode interface.
    */
-  public final boolean match( OpApplNode sn, ModuleNode mn ) { return false; }
+  public final boolean match( OpApplNode sn, ModuleNode mn, Errors errors ) { return false; }
 
   /**
    * Returns an array of all the theorems that appear in this module,
@@ -725,7 +765,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
 //  private HashSet argLevelParams;
 
   @Override
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
 
     if (levelChecked >= itr) return this.levelCorrect;
     levelChecked = itr ;
@@ -817,12 +857,12 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
       * using recursiveAllParams.                                          *
       *********************************************************************/
       int maxRecursiveLevel = ConstantLevel ;
-      HashSet recursiveLevelParams = new HashSet() ;
-      HashSet recursiveAllParams = new HashSet() ;
+      HashSet<SymbolNode> recursiveLevelParams = new HashSet<>() ;
+      HashSet<SymbolNode> recursiveAllParams = new HashSet<>() ;
       for (int i = firstInSectIdx ; i < curNodeIdx ; i++) {
         curNode = opDefsInRecursiveSection.elementAt(i) ;
         if (curNode.inRecursive) {curNode.levelChecked = 0 ;} ;
-        curNode.levelCheck(1) ;
+        curNode.levelCheck(1, errors) ;
 
         if (curNode.inRecursive) {
           /*****************************************************************
@@ -832,9 +872,11 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
           *****************************************************************/
           for (int j = 0 ; j < curNode.getArity() ; j++) {
             if (curNode.maxLevels[j] < ActionLevel) {
-               errors.addError(curNode.getTreeNode().getLocation(),
-                             "Argument " + (j+1) + " of recursive operator "
-                               + curNode.getName() + " is primed") ;
+               errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_PRIMES_PARAMETER,
+                             curNode.getTreeNode().getLocation(),
+                             "Argument %s of recursive operator %s is primed",
+                             (j+1),
+                             curNode.getName());
             } ; // if
            } ; // for j
           maxRecursiveLevel = Math.max(maxRecursiveLevel, curNode.level) ;
@@ -862,7 +904,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
       for (int i = firstInSectIdx ; i < curNodeIdx ; i++) {
         curNode = opDefsInRecursiveSection.elementAt(i) ;
         if (curNode.inRecursive) {curNode.levelChecked = 1;} ;
-        curNode.levelCheck(2) ;
+        curNode.levelCheck(2, errors) ;
        }; // for i
 
       firstInSectIdx = curNodeIdx ;
@@ -876,7 +918,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     this.levelCorrect = true;
     ModuleNode[] mods = this.getInnerModules();
     for (int i = 0; i < mods.length; i++) {
-      if (!mods[i].levelCheck(1)) {
+      if (!mods[i].levelCheck(1, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -890,7 +932,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     for (int i = 0; i < opDefs.length; i++) {
 // System.out.println("opDef, module " + this.getName() + ": "
 // + opDefs[i].getName());
-      if (!opDefs[i].levelCheck(1)) {
+      if (!opDefs[i].levelCheck(1, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -898,7 +940,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     for (int i = 0; i < thmOrAssDefs.length; i++) {
 // System.out.println("opDef, module " + this.getName() + ": "
 // + opDefs[i].getName());
-      if (!thmOrAssDefs[i].levelCheck(1)) {
+      if (!thmOrAssDefs[i].levelCheck(1, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -909,7 +951,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     ***********************************************************************/
     LevelNode[] tpLev = this.getTopLevel() ;
     for (int i = 0; i < tpLev.length; i++) {
-      if (!tpLev[i].levelCheck(1)) {
+      if (!tpLev[i].levelCheck(1, errors)) {
         this.levelCorrect = false;
       }
     } ;
@@ -946,7 +988,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
 //    this.levelConstraints = new SetOfLevelConstraints();
 //    this.argLevelConstraints = new SetOfArgLevelConstraints();
 //    this.argLevelParams = new HashSet();
-    if (!this.isConstant()) {
+    if (!this.isConstant(errors)) {
       for (int i = 0; i < decls.length; i++) {
         this.levelConstraints.put(decls[i], Levels[ConstantLevel]);
       }
@@ -954,9 +996,9 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     for (int i = 0; i < opDefs.length; i++) {
       this.levelConstraints.putAll(opDefs[i].getLevelConstraints());
       this.argLevelConstraints.putAll(opDefs[i].getArgLevelConstraints());
-      Iterator iter = opDefs[i].getArgLevelParams().iterator();
+      Iterator<ArgLevelParam> iter = opDefs[i].getArgLevelParams().iterator();
       while (iter.hasNext()) {
-        ArgLevelParam alp = (ArgLevelParam)iter.next();
+        ArgLevelParam alp = iter.next();
         if (!alp.occur(opDefs[i].getParams())) {
           this.argLevelParams.add(alp);
         }
@@ -1025,8 +1067,10 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
    * 3. It extends and instantiates only constant modules.
    *
    * NOTE: Can only be called after calling levelCheck
+   *
+   * @param errors Log into which to emit errors.
    */
-  public final boolean isConstant() {
+  public final boolean isConstant(Errors errors) {
     // if the module contains any VARIABLE declarations, it is not a
     // constant module
     if (this.getVariableDecls().length > 0) return false;
@@ -1037,7 +1081,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     // object rather than using the opDefs array, because we must
     // include all operators not only defined in this module, but also
     // inherited through extention and instantiation
-    this.levelCheck(1) ;
+    this.levelCheck(1, errors) ;
       /*********************************************************************
       * isConstant() can be called from other modules.  We had better be   *
       * sure that it has already been level checked before checking the    *
@@ -1098,11 +1142,12 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
       if (children != null) {
           return children;
       }
+      OpDefNode[] opDefs = this.getOpDefs();
       children =
-         new SemanticNode[this.opDefs.length + this.topLevel.length];
+         new SemanticNode[opDefs.length + this.topLevel.length];
       int i;
-      for (i = 0; i < this.opDefs.length; i++) {
-          children[i] = this.opDefs[i];
+      for (i = 0; i < opDefs.length; i++) {
+          children[i] = opDefs[i];
       }
       for (int j = 0; j < this.topLevel.length; j++) {
           children[i+j] = this.topLevel[j];
@@ -1136,41 +1181,41 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     visitor.postVisit(this);
   }
 
-  public final void print(int indent, int depth, boolean b) {
+  public final void print(int indent, int depth, boolean b, Errors errors) {
     if (depth <= 0) return;
 
     System.out.print(
-      "*ModuleNode: " + name + "  " + super.toString(depth)
+      "*ModuleNode: " + name + "  " + super.toString(depth, errors)
       + "  errors: " + (errors == null
                            ? "null"
                            : (errors.getNumErrors() == 0
                                  ? "none"
                                  : "" +errors.getNumErrors())));
 
-    Vector contextEntries = ctxt.getContextEntryStringVector(depth-1, b);
+    final Vector<String> contextEntries = ctxt.getContextEntryStringVector(depth-1, b, errors);
     for (int i = 0; i < contextEntries.size(); i++) {
-      System.out.print(Strings.indent(2+indent, (String)contextEntries.elementAt(i)) );
+      System.out.print(Strings.indent(2+indent, contextEntries.elementAt(i)) );
     }
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
     String ret =
-      "\n*ModuleNode: " + name + "  " + super.toString(depth) +
-      "  constant module: " + this.isConstant() +
+      "\n*ModuleNode: " + name + "  " + super.toString(depth, errors) +
+      "  constant module: " + this.isConstant(errors) +
       "  errors: " + (errors == null
                         ? "null"
                         : (errors.getNumErrors() == 0
                               ? "none"
                               : "" + errors.getNumErrors()));
 
-    Vector contextEntries = ctxt.getContextEntryStringVector(depth-1,false);
+    final Vector<String> contextEntries = ctxt.getContextEntryStringVector(depth-1,false, errors);
     if (contextEntries != null) {
       for (int i = 0; i < contextEntries.size(); i++) {
         if (contextEntries.elementAt(i) != null) {
-          ret += Strings.indent(2, (String)contextEntries.elementAt(i));
+          ret += Strings.indent(2, contextEntries.elementAt(i));
         }
         else {
           ret += "*** null ***";
@@ -1185,28 +1230,28 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     if ( instanceVec.size() > 0 ) {
       ret += Strings.indent(2, "\nInstantiations:");
       for (int i = 0; i < instanceVec.size(); i++) {
-        ret += Strings.indent(4, ((InstanceNode)(instanceVec.elementAt(i))).toString(1));
+        ret += Strings.indent(4, ((InstanceNode)(instanceVec.elementAt(i))).toString(1, errors));
       }
     }
 
     if ( assumptionVec.size() > 0 ) {
       ret += Strings.indent(2, "\nAssumptions:");
       for (int i = 0; i < assumptionVec.size(); i++) {
-        ret += Strings.indent(4, ((AssumeNode)(assumptionVec.elementAt(i))).toString(1));
+        ret += Strings.indent(4, ((AssumeNode)(assumptionVec.elementAt(i))).toString(1, errors));
       }
     }
 
     if ( theoremVec.size() > 0 ) {
       ret += Strings.indent(2, "\nTheorems:");
       for (int i = 0; i < theoremVec.size(); i++) {
-        ret += Strings.indent(4, ((TheoremNode)(theoremVec.elementAt(i))).toString(1));
+        ret += Strings.indent(4, ((TheoremNode)(theoremVec.elementAt(i))).toString(1, errors));
       }
     }
 
     if ( topLevelVec.size() > 0 ) {
       ret += Strings.indent(2, "\ntopLevelVec: ");
       for (int i = 0; i < topLevelVec.size(); i++) {
-        ret += Strings.indent(4, ((LevelNode) topLevelVec.elementAt(i)).toString(1));
+        ret += Strings.indent(4, ((LevelNode) topLevelVec.elementAt(i)).toString(1, errors));
         }
       };
     return ret;
@@ -1216,33 +1261,51 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     return "ModuleNodeRef";
   }
 
-  protected Element getSymbolElement(Document doc, SymbolContext context) {
+  protected Element getSymbolElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element ret = doc.createElement("ModuleNode");
     ret.appendChild(appendText(doc, "uniquename", getName().toString()));
 
-    SemanticNode[] nodes = null;
+    // EXTENDS
+    Element ext = doc.createElement("extends");
+    ret.appendChild(ext);
+    List<String> extendedModuleNames =
+          this.getExtendedModuleSet(false)
+          .stream()
+          .map(m -> m.getName().toString())
+          .sorted()
+          .collect(Collectors.toList());
+    for (String moduleName : extendedModuleNames) {
+      ext.appendChild(appendText(doc, "uniquename", moduleName));
+    }
+
     // constants
     //Element constants = doc.createElement("constants");
-    nodes = getConstantDecls();
-    for (int i=0; i<nodes.length; i++) {
-      ret.appendChild(nodes[i].export(doc,context));
+    final  OpDeclNode[] consts = getConstantDecls();
+    for (int i=0; i<consts.length; i++) {
+		if (filter.test(consts[i], this)) {
+			ret.appendChild(consts[i].export(doc, context, filter));
+		}
     }
     //ret.appendChild(constants);
 
     // variables
     //Element variables = doc.createElement("variables");
-    nodes = getVariableDecls();
-    for (int i=0; i<nodes.length; i++) {
-      ret.appendChild(nodes[i].export(doc,context));
+    final OpDeclNode[] vars = getVariableDecls();
+    for (int i=0; i<vars.length; i++) {
+		if (filter.test(vars[i], this)) {
+			ret.appendChild(vars[i].export(doc, context, filter));
+		}
     }
     //ret.appendChild(variables);
 
     //operators
     //Element operators = doc.createElement("definitions");
-    nodes = getOpDefs();
-    for (int i=0; i<nodes.length; i++) {
-      ret.appendChild(nodes[i].export(doc,context)); //was with true to expand operators
-    }
+	final OpDefNode[] ops = getOpDefs();
+	for (int i = 0; i < ops.length; i++) {
+		if (filter.test(ops[i], this)) {
+			ret.appendChild(ops[i].export(doc, context, filter)); // was with true to expand operators
+		}
+	}
     //ret.appendChild(operators);
 
     /*
@@ -1263,13 +1326,30 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
     ret.appendChild(thms);
   */
 
-    nodes = getTopLevel();
+    LevelNode[] nodes = getTopLevel();
     for (int i=0; i<nodes.length; i++) {
-      ret.appendChild(nodes[i].export(doc,context));
+		if (filter.test(nodes[i], this)) {
+			ret.appendChild(nodes[i].export(doc,context, filter));
+		}
+    }
+
+    // Modules syntactically nested inside this module's body, which are not
+    // part of getTopLevel(). Read them from getDefinitions() and not from
+    // getInnerModules(): the latter derives from this module's Context, into
+    // which Context#mergeExtendContext copies the inner modules of every
+    // extended module, so it would claim modules nested in a different file.
+    for (final SemanticNode def : getDefinitions()) {
+		if (def instanceof ModuleNode && filter.test(def, this)) {
+			ret.appendChild(((ModuleNode) def).export(doc, context, filter));
+		}
     }
 
     return ret;
   }
+
+	public boolean processConstantDefns() {
+		return !isInstantiated || isParameterFree();
+	}
 
 }
 

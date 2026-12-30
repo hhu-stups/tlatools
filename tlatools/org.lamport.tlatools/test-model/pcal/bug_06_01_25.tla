@@ -80,10 +80,10 @@ EXTENDS Sequences, Naturals, TLC
 
 ASSUME \forall i \in {} : i \geq 1
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-9ef67f07b10dbbf43fc7d4cb2d8d7b02
+\* BEGIN TRANSLATION (chksum(pcal) = "af4107c0" /\ chksum(tla) = "ff608d23")
 \* Label P1 of procedure P at line 22 col 17 changed to P1_
 CONSTANT defaultInitValue
-VARIABLES x, y, z, pc, stack
+VARIABLES pc, x, y, z, stack
 
 (* define statement *)
 foo == /\ \A i \in {1} : i > 0
@@ -92,7 +92,7 @@ foo == /\ \A i \in {1} : i > 0
 
 VARIABLES a, w
 
-vars == << x, y, z, pc, stack, a, w >>
+vars == << pc, x, y, z, stack, a, w >>
 
 ProcSet == ({qq \in {1,2} : /\ \A i \in {1} : i > 0
                             /\ \A j \in {1} : j > 0
@@ -224,5 +224,5 @@ Spec == Init /\ [][Next]_vars
 
 Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-c0ae8bdf7ad8a969ed412d1b64210cb9
+\* END TRANSLATION
 ========================================

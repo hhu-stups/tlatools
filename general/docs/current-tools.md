@@ -30,6 +30,10 @@ ISpec == IM!Spec
 
 TLC cannot handle natural numbers greater than 2<sup>31</sup> - 1.
 
+When running the model checking in BFS mode with multiple workers on a medium-small model, the reported diameter might differ across runs.
+This is a limitation we accept to avoid putting additional synchronization that would limit the scalability. 
+For small models, use a single worker. For large models, the diameter will almost always appear deterministic.
+
 ### Additional Features
 
 #### Enhanced Replacement
@@ -240,11 +244,21 @@ Specifies the depth (number of steps) of a random simulation. Without this optio
 `-dfid` _num_
 Directs TLC to do depth-first model checking with iterative deepening, beginning with initial depth _num_.
 
+`-postCondition mod!oper`
+Evaluates the given (constant-level) operator _oper_ in the TLA+ module _mod_ at the end of model-checking.
+
+Example: `-postCondition MyModule!SomePostCondition`.
+
 `-difftrace`
 Tells TLC to show only the differences between successive states when printing an error trace. Otherwise, it prints the full state descriptions.
 
+`-dumpTrace` _format file_
+In case of a property violation, formats the TLA+ error trace to the given format _format_ and dumps the output to the specified file _file_. The file _file_ is relative to the same directory as the main spec.  The formats are `json`, `tlc`, `tla`, `tlcplain`, `tlcTESpec`, `tlcaction`, `dot`, and `cbor`.  All but `json` and `tlc` require the [CommunityModules](https://github.com/tlaplus/CommunityModules) on the classpath.  To dump to multiple formats, the -dumpTrace parameter may appear multiple times.  The git commits [1eb815620](https://github.com/tlaplus/tlaplus/commit/1eb815620dedc696a5a637944853129595c47216) and [386eaa19f](https://github.com/tlaplus/tlaplus/commit/386eaa19f4d610781a79c95730638ba193cec614) show that adding new formats is easy.
+
+Example: `-dumpTrace tla file.tla -dumpTrace json file.json`.
+
 `-dump` _format file_
-The _format_ parameter can be omitted, or it can be a comma-separated list beginning with `dot` that may also contain one or both of the items `colorize` and `actionlabels`. If _format_ is omitted, TLC writes a list of all reachable states, described by TLA+ formulas, on _file_. Otherwise, TLC writes the state graph in dot format, the input format of the GraphViz program for displaying graphs. The parameter `colorize` indicates that state transitions should be colored according to the action generating the transition, and `actionlabels` indicates that they should be labeled with the name of the action. 
+The _format_ parameter can be omitted, or it can be a comma-separated list beginning with `dot` that may also contain any subset of `colorize`, `actionlabels`, and `constrained`. If _format_ is omitted, TLC writes a list of all reachable states, described by TLA+ formulas, on _file_. Otherwise, TLC writes the state graph in dot format, the input format of the GraphViz program for displaying graphs. The parameter `colorize` indicates that state transitions should be colored according to the action generating the transition, and `actionlabels` indicates that they should be labeled with the name of the action.  The parameter `constrained` causes TLC to include states in the dot file that are excluded from the model via a state or action constraint.
 
 Example: `-dump dot,colorize,actionlabels file.dot`.
 
@@ -286,7 +300,7 @@ Recover from the checkpoint found in the directory specified by _dir_. If not sp
 Provide the seed for the pseudo-random number generator used for random simulation. Defaults to a randomly chosen seed if not specified.
 
 `-simulate` file=_pname_ num=_num_ stats=(basic|full) 
-This tells TLC to run in simulation mode. If the `file` argument is present, then TLC writes each trace it finds to the file whose name, including complete directory path, is _pname_. If the `num` argument is present, then _num_ is the number of behaviors to generate. If the `stats` argument is present, you must select either basic mode or full mode. Both modes generate a DOT file representing an action graph named in the `<spec>_actions.dot` format. Basic mode generates an action graph where nodes are actions, solid edges are seen transitions, and dashed edges are unseen transitions during the simulation. Full mode also generates an action graph, but now there are clusters of actions (actions might appear more than once) representing interactions between actions with parameters, for example actions A(1) points to A(2) which points to B(1), whereas in basic mode you'd only see A points to B. 
+This tells TLC to run in simulation mode. If the `file` argument is present, then TLC writes each trace it finds to the file whose name, including complete directory path, is _pname_. If the `num` argument is present, then _num_ is the number of behaviors that each worker generates, so with `-workers` _N_ TLC generates _N_ × _num_ behaviors in total. If the `stats` argument is present, you must select either basic mode or full mode. Both modes generate a DOT file representing an action graph named in the `<spec>_actions.dot` format. Basic mode generates an action graph where nodes are actions, solid edges are seen transitions, and dashed edges are unseen transitions during the simulation. Full mode also generates an action graph, but now there are clusters of actions (actions might appear more than once) representing interactions between actions with parameters, for example actions A(1) points to A(2) which points to B(1), whereas in basic mode you'd only see A points to B. 
 Either or all arguments may be omitted; if more than one is present, they must be separated by a comma. 
 
 Example: ```-simulate file=trace.txt,num=100,stats=full```

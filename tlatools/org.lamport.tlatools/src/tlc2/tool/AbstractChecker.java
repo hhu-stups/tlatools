@@ -3,6 +3,7 @@ package tlc2.tool;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -71,6 +72,7 @@ public abstract class AbstractChecker
     protected final IStateWriter allStateWriter;
     protected IWorker[] workers;
 	protected final ILiveCheck liveCheck;
+	public boolean printedLivenessErrorStack = false;
 	private final Value config;
     /**
      * Timestamp of when model checking started.
@@ -112,7 +114,7 @@ public abstract class AbstractChecker
         
         this.startTime = startTime;
 
-        if (TLCGlobals.isCoverageEnabled()) {
+        if (TLCGlobals.isCoverageEnabled() || TLCGlobals.Coverage.isEnabled()) {
         	CostModelCreator.create(this.tool);
         }
         
@@ -513,6 +515,20 @@ public abstract class AbstractChecker
 		}
 	}
 
+	public final void setAllNamedValues(UniqueString name, IValue val) {
+		for (int i = 0; i < this.workers.length; i++) {
+			((IdThread) workers[i]).setNamedRegister(name, val);
+		}
+	}
+
+	public final List<IValue> getAllNamedValues(final UniqueString name) {
+		final List<IValue> result = new ArrayList<>(workers.length);
+		for (int i = 0; i < workers.length; i++) {
+			result.add(((IdThread) workers[i]).getNamedRegister(name));
+		}
+		return result;
+	}
+
 	public final List<IValue> getAllValue(final int idx) {
 		return Arrays.asList(workers).stream().map(w -> w.getLocalValue(idx)).collect(Collectors.toList());
 	}
@@ -520,7 +536,14 @@ public abstract class AbstractChecker
 	public final IValue getValue(int i, int idx) {
 		return workers[i].getLocalValue(idx);
 	}
-	
+
+	public final IValue getNamedValue(int i, UniqueString name) {
+		return ((IdThread) workers[i]).getNamedRegister(name);
+	}
+
+	// TODO: Only iterates indices from workers[0].localValues; indices written
+	// exclusively by other workers are silently omitted. Iterate up to the max
+	// localValues length across all workers.
 	public final Value getAllValues() {
 		final IValue[] localValues = ((IdThread) workers[0]).getLocalValues();
 		
@@ -535,6 +558,22 @@ public abstract class AbstractChecker
 				}
 				m.put(IntValue.gen(i), new TupleValue(vals));
 			}
+		}
+
+		return new FcnRcdValue(m);
+	}
+
+	// TODO: Only iterates keys from workers[0].namedRegisters; keys written
+	// exclusively by other workers are silently omitted. Iterate the union of
+	// key sets across all workers.
+	public final Value getAllNamedRegisterValues() {
+		final Map<Value, Value> m = new HashMap<>();
+		for (UniqueString key : ((IdThread) workers[0]).getNamedRegisters().keySet()) {
+			final Value[] vals = new Value[workers.length];
+			for (int j = 0; j < workers.length; j++) {
+				vals[j] = (Value) ((IdThread) workers[j]).getNamedRegister(key);
+			}
+			m.put(new StringValue(key), new TupleValue(vals));
 		}
 		return new FcnRcdValue(m);
 	}
@@ -639,25 +678,35 @@ public abstract class AbstractChecker
 	public long getStatesGenerated() {
 		return -1;
 	}
+	
+	public long getInitialStatesGenerated() {
+		return -1;
+	}
 
 	public final Value getStatistics() {
-		final UniqueString[] n = new UniqueString[5];
+		final UniqueString[] n = new UniqueString[7];
 		final Value[] v = new Value[n.length];
 		
 		n[0] = TLCGetSet.QUEUE;
-		v[0] = TLCGetSet.narrowToIntValue(getStateQueueSize());
+		v[0] = IntValue.narrowToIntValue(getStateQueueSize());
 		
 		n[1] = TLCGetSet.DISTINCT;
-		v[1] = TLCGetSet.narrowToIntValue(getDistinctStatesGenerated());
+		v[1] = IntValue.narrowToIntValue(getDistinctStatesGenerated());
+		
+		n[2] = TLCGetSet.INITIAL;
+		v[2] = IntValue.narrowToIntValue(getInitialStatesGenerated());
 
-		n[2] = TLCGetSet.GENERATED;
-		v[2] = TLCGetSet.narrowToIntValue(getStatesGenerated());
+		n[3] = TLCGetSet.GENERATED; 
+		v[3] = IntValue.narrowToIntValue(getStatesGenerated());
 		
-		n[3] = TLCGetSet.DIAMETER;
-		v[3] = TLCGetSet.narrowToIntValue(getProgress());
+		n[4] = TLCGetSet.DIAMETER;
+		v[4] = IntValue.narrowToIntValue(getProgress());
 		
-		n[4] = TLCGetSet.DURATION;
-		v[4] = TLCGetSet.narrowToIntValue((System.currentTimeMillis() - startTime) / 1000L);
+		n[5] = TLCGetSet.DURATION;
+		v[5] = IntValue.narrowToIntValue((System.currentTimeMillis() - startTime) / 1000L);
+
+		n[6] = TLCGetSet.WORKER;
+		v[6] = IntValue.gen(Thread.currentThread() instanceof IdThread ? IdThread.GetId() : 0);
 
 		return new RecordValue(n, v, false);
 	}
@@ -685,7 +734,7 @@ public abstract class AbstractChecker
 		v[4] = new StringValue(Long.toString(FP64.getIrredPoly()));
 
 		n[5] = TLCGetSet.INSTALL;
-		v[5] = new StringValue(TLCGlobals.getInstallLocation());
+		v[5] = new StringValue(TLCGlobals.Version.installLocation());
 		
 		return new RecordValue(n, v, false);
 	}

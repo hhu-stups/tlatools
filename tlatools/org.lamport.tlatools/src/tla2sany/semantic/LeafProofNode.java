@@ -2,6 +2,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -74,14 +75,14 @@ public class LeafProofNode extends ProofNode {
   public boolean getOnlyFlag() {return isOnly ;} ;
 
   @Override
-  public boolean levelCheck(int iter) {
+  public boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * Level checking is performed by level-checking the facts.  Since the  *
     * defs should be defined operators, they have already been level       *
     * checked.                                                             *
     ***********************************************************************/
     if (this.levelChecked >= iter) return this.levelCorrect;
-    return this.levelCheckSubnodes(iter, facts) ;
+    return this.levelCheckSubnodes(iter, facts, errors) ;
    }
 
   /*
@@ -117,17 +118,17 @@ public class LeafProofNode extends ProofNode {
    }
 
   @Override
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String ret = "\n*LeafProofNode:\n"
-                  + super.toString(depth)
+                  + super.toString(depth, errors)
                   + Strings.indent(2, "\nfacts:") ;
     for (int i = 0 ; i < this.facts.length; i++) {
-        ret += Strings.indent(4, this.facts[i].toString(depth-1)) ;
+        ret += Strings.indent(4, this.facts[i].toString(depth-1, errors)) ;
       } ;
     ret += Strings.indent(2, "\ndefs:") ;
     for (int i = 0 ; i < this.defs.length; i++) {
-        ret += Strings.indent(4, this.defs[i].toString(depth-1)) ;
+        ret += Strings.indent(4, this.defs[i].toString(depth-1, errors)) ;
       } ;
     ret += Strings.indent(2, "\nomitted: " + this.omitted)
             + Strings.indent(2, "\nonlyFlag: " + this.isOnly);
@@ -135,7 +136,7 @@ public class LeafProofNode extends ProofNode {
    }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e;
 
     if (getOmitted()) {
@@ -151,8 +152,8 @@ public class LeafProofNode extends ProofNode {
       Element factse = doc.createElement("facts");
       Element definitions = doc.createElement("defs");
 
-      for (int i=0; i<facts.length; i++) factse.appendChild(facts[i].export(doc,context));
-      for (int i=0; i<defs.length; i++) definitions.appendChild(defs[i].export(doc,context));
+      for (int i=0; i<facts.length; i++) factse.appendChild(facts[i].export(doc,context, filter));
+      for (int i=0; i<defs.length; i++) definitions.appendChild(defs[i].export(doc,context, filter));
 
       e.appendChild(factse);
       e.appendChild(definitions);

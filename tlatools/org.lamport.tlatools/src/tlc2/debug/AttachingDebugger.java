@@ -28,6 +28,8 @@ package tlc2.debug;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -37,9 +39,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 
 import org.eclipse.lsp4j.debug.OutputEventArguments;
+import org.eclipse.lsp4j.debug.OutputEventArgumentsCategory;
 import org.eclipse.lsp4j.debug.StoppedEventArguments;
 import org.eclipse.lsp4j.debug.launch.DSPLauncher;
 
+import tlc2.TLCGlobals;
 import tlc2.tool.impl.Tool;
 import util.ToolIO;
 
@@ -51,6 +55,14 @@ public class AttachingDebugger extends TLCDebugger {
 	public AttachingDebugger(int port, final Step s, final boolean halt) throws IOException, InterruptedException, ExecutionException {
 		super(s, halt);
 		this.port = port;
+		
+		// Connect TLC's stdin to the debugger's console for users to be able to control
+		// TLC should it accept user input on stdin.  For example, a Java module override
+		// might prompt a user to respond on stdin.
+		final PipedInputStream pin = new PipedInputStream();
+		System.setIn(pin);
+		pipedOutputStream = new PipedOutputStream(pin);
+		
 		// Listen to that SANY and TLC have to say, and what gets written with TLC!Print*.
 		ToolIO.out = new PrintStream(ToolIO.out) {
 			// ToolIO.out passed to PrintStream above is either System.out or one of TLC's
@@ -76,6 +88,14 @@ public class AttachingDebugger extends TLCDebugger {
 			private void sendOutput(String str) {
 				if (launcher != null) {
 					final OutputEventArguments oea = new OutputEventArguments();
+					// TODO Make use of OutputEventArgumentsCategory and OutputEventArgumentsGroup
+					// to make TLC's more readable in a debugger.  For example, TLC's progress
+					// messages tend to get mixed up with other, more relevant output.
+					// Don't parse the strings here!!! Instead, BroadcastMessagePrinterRecorder
+					// provides first-class access to the log output without parsing.
+					// When launched from the debugger (VScode), TLC does not run in -tool mode.
+					//oea.setGroup(OutputEventArgumentsGroup.START_COLLAPSED);
+					//oea.setCategory("Progress");
 					oea.setOutput(str);
 					launcher.getRemoteProxy().output(oea);
 				} else {
@@ -106,6 +126,20 @@ public class AttachingDebugger extends TLCDebugger {
 					launcher = DSPLauncher.createServerLauncher(this, inputStream, outputStream);
 					launcher.startListening().get(); // This blocks until the front-end disconnects.
 				}
+			} catch (NoClassDefFoundError e) {
+				// If the bundle o.e.lsp4j.jsonrpc.debug is missing from the Eclipse launch
+				// configuration (i.e., when debugging in Eclipse),
+				// DSPLauncher.createServerLauncher throws a NoClassDefFoundError. This causes
+				// the debugger frontend to hang immediately after startup. Unfortunately, the
+				// backend suppresses this exception, making it difficult to diagnose why the
+				// frontend stalls. To address this, emit a diagnostic hint that clearly
+				// explains the root cause to the developer.
+				e.printStackTrace();
+				System.err.println(
+						"Verify that the three bundles o.e.lsp4j.debug, o.e.lsp4j.jsonrpc, and o.e.lsp4j.jsonrpc.debug are included in "
+						+ "your launch configuration. In particular, o.e.lsp4j.jsonrpc.debug is often missing because it is not included "
+						+ "automatically.");
+				throw e;
 			}
 		});
 		return this;
@@ -115,6 +149,11 @@ public class AttachingDebugger extends TLCDebugger {
 	public CompletableFuture<Void> launch(Map<String, Object> args) {
 		LOGGER.finer("launch");
 		Executors.newSingleThreadExecutor().submit(() -> {
+			// Debuggee -> Frontend initialize has to come after the capabilities according
+			// to https://github.com/Microsoft/vscode/issues/4902#issuecomment-368583522.
+			// Also see https://github.com/eclipse-lsp4j/lsp4j/issues/229#issuecomment-413826135
+			launcher.getRemoteProxy().initialized();
+
 			if (!"".equals(buffer)) {
 				// Send buffered TLC output that was printed before the debugger connected.
 				final OutputEventArguments oea = new OutputEventArguments();
@@ -123,8 +162,26 @@ public class AttachingDebugger extends TLCDebugger {
 				buffer = "";
 			}
 			
+			// Warn users if TLC is running with multiple workers, as the debugger only
+			// attaches to one worker and breakpoint triggers will only fire for events in
+			// that worker.
+			// NOTE: A similar warning is also shown as a dummy breakpoint filter in
+			// TLCDebugger.getExceptionBreakpointFilters().
+			if (TLCGlobals.getNumWorkers() > 1) {
+				final OutputEventArguments oea = new OutputEventArguments();
+				oea.setOutput(String.format(
+						"Warning: TLC is running with %d workers, but the debugger only attaches to one worker. Breakpoints will only fire if they occur in the attached worker. Breakpoint triggers in other workers will be missed. Consider using -workers 1 for debugging.\n",
+						TLCGlobals.getNumWorkers()));
+				oea.setCategory(OutputEventArgumentsCategory.CONSOLE);
+				launcher.getRemoteProxy().output(oea);
+			}
+			
 			StoppedEventArguments eventArguments = new StoppedEventArguments();
 			eventArguments.setThreadId(0);
+			// DAP mandates non-null reason in StoppedEvent by spec.
+			// Since StoppedEvent created here is to stop the execution voluntarily on launch which
+			// pre-defined reasons doesn't fit, we fill empty-string as default.
+			eventArguments.setReason("");
 			launcher.getRemoteProxy().stopped(eventArguments);
 		});
 		

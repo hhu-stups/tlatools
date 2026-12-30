@@ -29,6 +29,7 @@ import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SemanticNode;
 import tlc2.tool.Action;
 import tlc2.tool.INextStateFunctor;
+import tlc2.tool.IStateFunctor;
 import tlc2.tool.StatefulRuntimeException;
 import tlc2.tool.TLCState;
 import tlc2.tool.impl.Tool;
@@ -36,6 +37,29 @@ import tlc2.util.Context;
 import tlc2.value.impl.Value;
 
 public interface IDebugTarget {
+
+	public enum StepDirection {
+		/**
+		 * Resume regular state-space exploration.
+		 */
+		Continue,
+		/**
+		 * Continue state-space exploration with the given state.
+		 */
+		In,
+		/**
+		 * Go back to the previous level/diameter.
+		 */
+		Out,
+		/**
+		 * Ignore the current state and continue with other successor states (if any).
+		 */
+		Over;
+	}
+
+	public enum Granularity {
+		State, Formula
+	};
 
 	public enum Step {
 		In, Out, Over, Continue, Reset, Reset_Start
@@ -47,12 +71,25 @@ public interface IDebugTarget {
 		public final TLCStackFrame frame;
 		
 		public ResetEvalException(TLCStackFrame frame) {
+			assert frame != null;
 			this.frame = frame;
 		}
 
 		public boolean isTarget(SemanticNode expr) {
-			return frame.getNode() == expr;
+			return frame.isTarget(expr);
 		}
+	}
+
+	@SuppressWarnings("serial")
+	class AbortEvalException extends RuntimeException {
+		// Tool#getNextStates(..) does not support stopping the evaluation of the
+		// next-state relation. In other words, it always generates all successor states
+		// (unless running in probabilistic/generator mode). Here, however, we may want
+		// to stop the evaluation of the next-state relation before all successors have
+		// been generated. Thus, we throw an AbortEvalException that we catch further up
+		// the call-stack (see above). We assume Tool to gracefully handle this
+		// exception and correctly cleanup and reset for the next evaluation of the
+		// next-state relation.
 	}
 
 	IDebugTarget pushFrame(Tool tool, SemanticNode expr, Context c);
@@ -68,8 +105,6 @@ public interface IDebugTarget {
 	IDebugTarget pushFrame(Tool tool, SemanticNode expr, Context c, TLCState state);
 
 	IDebugTarget pushFrame(Tool tool, SemanticNode expr, Context c, TLCState predecessor, Action a, TLCState state);
-	
-	IDebugTarget pushFrame(Tool tool, OpDefNode expr, Context c, TLCState predecessor, Action a, INextStateFunctor fun);
 
 	IDebugTarget popFrame(Tool tool, SemanticNode expr, Context c, TLCState predecessor, TLCState state);
 
@@ -93,17 +128,28 @@ public interface IDebugTarget {
 	IDebugTarget popExceptionFrame(Tool tool, SemanticNode expr, Context c, TLCState predecessor, Action a, TLCState state,
 			StatefulRuntimeException e);
 
+	IDebugTarget pushNextStatesFrame(Tool tool, INextStateFunctor functor, TLCState state);
+
+	IDebugTarget popNextStatesFrame(Tool tool, INextStateFunctor functor, TLCState state);
+
+	IDebugTarget pushInitStatesFrame(Tool tool, IStateFunctor functor);
+	
+	IDebugTarget popInitStatesFrame(Tool tool, IStateFunctor functor);
+
 	IDebugTarget markInvariantViolatedFrame(Tool debugTool, SemanticNode pred, Context c, TLCState predecessor, Action a, TLCState state, StatefulRuntimeException e);
+
+	IDebugTarget markAssumptionViolatedFrame(Tool debugTool, SemanticNode pred, Context c);
+
+	IDebugTarget pushUnsatisfiedFrame(Tool tool, SemanticNode expr, Context c, TLCState state);
+
+	IDebugTarget pushUnsatisfiedFrame(Tool tool, SemanticNode expr, Context c, TLCState predecessor, Action a,
+			TLCState state);
 
 	//------------------------ Wrapper --------------------------//
 	
 	IDebugTarget pushFrame(TLCState state);
 	
 	IDebugTarget popFrame(TLCState state);
-
-	IDebugTarget pushFrame(TLCState predecessor, Action a, TLCState state);
-	
-	IDebugTarget popFrame(TLCState predecessor, TLCState state);
 
 	IDebugTarget setTool(Tool tool);
 }

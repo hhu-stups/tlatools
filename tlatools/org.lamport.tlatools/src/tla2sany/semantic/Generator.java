@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2022, Oracle and/or its affiliates.
 //
 // last modified on Mon  9 November 2009 at 17:14:53 PST by lamport
 
@@ -15,6 +16,8 @@
 
 package tla2sany.semantic;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Hashtable;
@@ -24,9 +27,9 @@ import java.util.stream.Stream;
 import tla2sany.parser.Operators;
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.parser.TLAplusParserConstants;
+import tla2sany.st.Location;
 import tla2sany.st.SyntaxTreeConstants;
 import tla2sany.st.TreeNode;
-import tla2sany.utilities.Stack;
 import tla2sany.utilities.Strings;
 import tla2sany.utilities.Vector;
 import tlc2.output.EC;
@@ -75,13 +78,19 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 * constructor. *
 	 ***********************************************************************/
 
-	private ExternalModuleTable moduleTable;
-	public Errors errors;
-	private Stack excStack; // Holds stack of OpApplNodes for $Except
-							// operators; used for @
-	private Stack excSpecStack; // Holds stack of OpApplNode for @Pair
-								// operators representing ExceptSpecs;
-								// also used for @
+	private final ExternalModuleTable moduleTable;
+	private final Errors errors;
+
+	/**
+	 * Holds stack of {@link OpApplNode} for EXCEPT operators; also used for \@.
+	 */
+	private Deque<OpApplNode> excStack = new ArrayDeque<>();
+
+	/**
+	 * Holds stack of {@link OpApplNode} for {@link ASTConstants#OP_Pair}
+	 * operators representing EXCEPT expressions; also used for \@.
+	 */
+	private Deque<OpApplNode> excSpecStack = new ArrayDeque<>();
 
 	// dummy definitions; used during the creation of the "-- TLA+ BUILTINS --"
 	// phony module,
@@ -101,19 +110,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 ***********************************************************************/
 	protected OpArgNode nullOpArg;
 
-	private final static UniqueString S_e = UniqueString.uniqueStringOf("\\E");
-	private final static UniqueString S_ex = UniqueString.uniqueStringOf("\\exists");
-	private final static UniqueString S_f = UniqueString.uniqueStringOf("\\A");
-	private final static UniqueString S_fx = UniqueString.uniqueStringOf("\\always");
-	private final static UniqueString S_te = UniqueString.uniqueStringOf("\\EE");
-	private final static UniqueString S_tf = UniqueString.uniqueStringOf("\\AA");
-	private final static UniqueString S_a = UniqueString.uniqueStringOf("<<");
-	private final static UniqueString S_brack = UniqueString.uniqueStringOf("[");
-	private final static UniqueString S_sf = UniqueString.uniqueStringOf("SF_");
-	private final static UniqueString S_wf = UniqueString.uniqueStringOf("WF_");
 	private final static UniqueString S_at = UniqueString.uniqueStringOf("@");
 	private final static UniqueString S_lambda = UniqueString.uniqueStringOf("LAMBDA");
-	private final static UniqueString S_subexpression = UniqueString.uniqueStringOf("$Subexpression");
 
 	class Function {
 		/***********************************************************************
@@ -143,26 +141,27 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			}
 		}
 
-		Stack funcStack = new Stack();
+		private final Deque<pair> funcStack = new ArrayDeque<>();
 
 		void push(UniqueString uniqueString, OpApplNode oan) {
-			funcStack.push(new pair(uniqueString, oan));
+			this.funcStack.addFirst(new pair(uniqueString, oan));
 		}
 
 		void pop() {
-			funcStack.pop();
+			this.funcStack.removeFirst();
 		}
 
 		// If same function found farther down on stack, then this is a recursive
 		// function definition--change the operator to indicate so.
 		boolean recursionCheck(UniqueString uniqueString) {
-			for (int lvi = funcStack.size() - 1; lvi >= 0; lvi--) {
-				if (uniqueString.equals(((pair) funcStack.elementAt(lvi)).uniqueString())) {
+			for (pair p : this.funcStack) {
+				if (uniqueString.equals(p.uniqueString())) {
 					// OA-rfs = recursive func spec
-					((pair) funcStack.elementAt(lvi)).oan().resetOperator(OP_rfs);
+					p.oan().resetOperator(OP_rfs);
 					return true;
 				}
 			}
+
 			return false;
 		}
 
@@ -204,9 +203,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// The syntax tree node holding this GenID
 		private StringBuffer compoundID;
 		// The string name of the compound op, with "!"'s, if any
-		private Vector argsVector = new Vector();
-		// Vector of arguments (ExprNodes and OpArgNodes)
-		// that are embedded in the generalized identifier
+
+		/**
+		 * Vector of arguments (ExprNodes and OpArgNodes)
+		 * that are embedded in the generalized identifier
+		 */
+		private final Vector<ExprOrOpArgNode> argsVector = new Vector<>();
 
 		// The next three fields are null until the finalAppend
 		// method has been called
@@ -238,7 +240,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return args;
 		}
 
-		public final Vector getArgsVector() {
+		public final Vector<ExprOrOpArgNode> getArgsVector() {
 			return argsVector;
 		}
 
@@ -275,8 +277,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 			if (fullyQualifiedOp == null && compoundIDUS != S_at) {
 				// if not in the symbol table and not "@", then it is an unresolved symbol
-				errors.addError(treeNode.getLocation(), "Could not find declaration or definition of symbol '"
-						+ UniqueString.uniqueStringOf(compoundID.toString()) + "'.");
+				errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+						treeNode.getLocation(),
+						"Could not find declaration or definition of symbol '%s'.",
+						UniqueString.uniqueStringOf(compoundID.toString()));
 			}
 		}
 
@@ -285,7 +289,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			args = new ExprOrOpArgNode[argsVector.size()];
 
 			for (int i = 0; i < args.length; i++) {
-				args[i] = (ExprOrOpArgNode) argsVector.elementAt(i);
+				args[i] = argsVector.elementAt(i);
 			}
 		}
 
@@ -300,7 +304,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		public final String toString(int n) {
 			String ret = "compound ID: " + compoundID.toString() + "\nargs: " + args.length + "\n";
 			for (int i = 0; i < args.length; i++) {
-				ret += Strings.indent(2, args[i].toString(n));
+				ret += Strings.indent(2, args[i].toString(n, errors));
 			}
 			return ret;
 		}
@@ -354,8 +358,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		/**********************************************************************
 		 * The fields modified by addSelector: *
 		 **********************************************************************/
-		private Vector opVec = new Vector(); // of SyntaxTreeNode ;
-		private Vector argVec = new Vector(); // of SyntaxTreeNode ;
+		private final Vector<SyntaxTreeNode> opVec = new Vector<>();
+		private final Vector<SyntaxTreeNode> argVec = new Vector<>();
 
 		/**********************************************************************
 		 * The fields set from opVec and argVec by finalize. *
@@ -398,8 +402,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			opsSTN = new SyntaxTreeNode[arrayLen];
 			args = new SyntaxTreeNode[arrayLen];
 			for (int i = 0; i < arrayLen; i++) {
-				args[i] = (SyntaxTreeNode) argVec.elementAt(i);
-				SyntaxTreeNode stn = (SyntaxTreeNode) opVec.elementAt(i);
+				args[i] = argVec.elementAt(i);
+				SyntaxTreeNode stn = opVec.elementAt(i);
 				opsSTN[i] = stn;
 				opNames[i] = stn.getUS();
 				switch (stn.getKind()) {
@@ -436,8 +440,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						} else if (us == AtUS) {
 							ops[i] = AtSel;
 						} else {
-							errors.addAbort(stn.getLocation(),
-									"Internal error: Unexpected selector `" + stn.getImage() + "'.");
+							throw errors.addMessage(
+								ErrorCode.INTERNAL_ERROR,
+								stn.getLocation(),
+								"Internal error: Unexpected selector `%s'.",
+								stn.getImage()
+							);
 						}
 					} // if stn.heirs().length > 0
 					break;
@@ -452,11 +460,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					 * seems better to report a mysterious error and * let processing continue in
 					 * the hopes that it will generate * a later, more useful error. *
 					 ***************************************************************/
-//             errors.addAbort(
-					errors.addError(stn.getLocation(),
-//               "Internal error: Selector had unexpected node kind " + 
-//               stn.getKind()) ;
-							"Unexpected token found.");
+					errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						stn.getLocation(),
+						"Unexpected token found."
+					);
 					break;
 				}
 				;
@@ -514,7 +522,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				 * we report a not very helpful error in the hopes that further * processing
 				 * will produce a more useful error message. *
 				 *******************************************************************/
-				errors.addError(genId.getLocation(), "Was expecting a GeneralId.");
+				errors.addMessage(ErrorCode.INTERNAL_ERROR, genId.getLocation(), "Was expecting a GeneralId.");
 				break;
 			}
 			;
@@ -546,8 +554,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						// It would be nice if this produced a more helpful error
 						// message, but I have no idea if there are other bad inputs
 						// that can cause it.
-						errors.addAbort(prefixElts[i].getLocation(),
-								"Internal error: " + "IdPrefixElement has other than 2 or 3 heirs.");
+						throw errors.addMessage(
+							ErrorCode.INTERNAL_ERROR,
+							prefixElts[i].getLocation(),
+							"Internal error: IdPrefixElement has other than 2 or 3 heirs."
+						);
 					}
 					;
 					retval.addSelector(thisPrefix, (SyntaxTreeNode) prefixElts[i].heirs()[1]);
@@ -633,14 +644,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * figuring out whether * this is actually a bug in selectorToNode. Instead, I
 		 * just kludged * something to handle that case. *
 		 ***********************************************************************/
-		Vector substInPrefix = new Vector(); // of SubstInNode
-		Vector params = new Vector(); // of FormalParamNode
-		Vector allArgs = new Vector(); // of ExprOrOpArgNode
+		final Vector<SemanticNode> substInPrefix = new Vector<>();
+		final Vector<FormalParamNode> params = new Vector<>();
+		final Vector<ExprOrOpArgNode> allArgs = new Vector<>();
 
 		/***********************************************************************
 		 * Local algorithm variables. *
 		 ***********************************************************************/
 		UniqueString curName = null;
+		// The source of every part of curName, so that an error about that name can
+		// point at it. Assigned wherever curName is, hence null exactly when
+		// curName is.
+		Location curNameLoc = null;
 		UniqueString newName = null; // Initial value set to make Eclipse happy.
 		SemanticNode curNode = null;
 		SemanticNode newNode;
@@ -669,7 +684,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * algorithm's curContext * variable. *
 		 *********************************************************************/
 		int opDefArityFound = 0;
-		Vector opDefArgs = new Vector(); // of ExprOrOpArgNode objects
+		Vector<ExprOrOpArgNode> opDefArgs = new Vector<>();
 		boolean firstFindingOpName = true;
 		SymbolNode subExprOf = null;
 
@@ -688,8 +703,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 *********************************************************************/
 			if ((((sel.ops[idx] != NameSel) && (sel.ops[idx] != NullSel)) || (expectedArity != 0))
 					&& (sel.args[idx] != null)) {
-				errors.addError(sel.opsSTN[idx].getLocation(),
-						"Selector `" + selectorItemToString(sel, idx) + "' should not have argument(s).");
+				errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+						sel.opsSTN[idx].getLocation(),
+						"Selector `%s' should not have argument(s).",
+						selectorItemToString(sel, idx));
 				return nullOAN;
 			} // if (sel.ops[idx] == NameSel) ... ;
 
@@ -697,7 +714,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * Check that, if sel.args[idx] != null, then it is an OpArgs node. *
 			 *********************************************************************/
 			if ((sel.args[idx] != null) && (sel.args[idx].getKind() != N_OpArgs)) {
-				errors.addAbort(sel.args[idx].getLocation(), "Internal error: Unexpected syntax node kind.");
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					sel.args[idx].getLocation(),
+					"Internal error: Unexpected syntax node kind."
+				);
 			}
 			;
 
@@ -706,7 +727,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				// Following code changed on 23 Sep 2009 to fix bug, and corrected
 				// on 9 Nov 2009. See description in Subexpression.tla.
 				SymbolNode newSymbolNode = null;
-				Vector tempArgs = new Vector();
+				final Vector<TreeNode> tempArgs = new Vector<>();
 				// a vector of SyntaxTreeNode objects, one for each argument
 				// found for an undefined operator name in the following loop
 
@@ -734,13 +755,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 					if ((curName == null) && (sel.ops[idx] != NameSel)) {
 						if (idx == 0) {
-							errors.addError(sel.opsSTN[idx].getLocation(),
-									"Need name or step number here, not `" + sel.opNames[idx] + "'.");
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
+									"Need name or step number here, not `%s'.",
+									sel.opNames[idx]);
 							return nullOAN;
 						} else {
-							errors.addAbort(sel.opsSTN[idx].getLocation(), "Internal error: should have name here.");
+							throw errors.addMessage(
+								ErrorCode.INTERNAL_ERROR,
+								sel.opsSTN[idx].getLocation(),
+								"Internal error: should have name here."
+							);
 						}
-						;
 					}
 					; // if (curName == null) ... ;
 					if (newName != null) {
@@ -756,7 +782,16 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					}
 					; // if (newName != null)
 					if (newSymbolNode == null) {
-						curName = newName;
+						// Only a name extends the compound name accumulated so far;
+						// a selector like !<< leaves it unchanged. Overwriting it
+						// with null would discard that name and make the
+						// (curName == null) check above hold on the next iteration,
+						// reporting an internal error for input like op!<<!>> where
+						// op is undefined.
+						if (newName != null) {
+							curNameLoc = extendedBy(curNameLoc, sel.opsSTN[idx].getLocation());
+							curName = newName;
+						}
 						if (sel.args[idx] != null) {
 							// sel.args[idx].heirs() is the array of SyntaxTreeNode objects
 							// representing:
@@ -772,16 +807,19 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				} // while (newNode == null)
 
 				if (newSymbolNode == null) {
-					int eidx = (idx < sel.args.length) ? idx : (sel.args.length - 1);
-					errors.addError(sel.opsSTN[eidx].getLocation(),
-							"Unknown operator: `" + selectorItemToString(sel, eidx) + "'.");
+					errors.addMessage(ErrorCode.SYMBOL_UNDEFINED,
+							curNameLoc,
+							"Unknown operator: `%s'.",
+							curName);
 					return nullOAN;
 				}
 				;
 
 				if (newSymbolNode.getKind() == ModuleKind) {
-					errors.addError(sel.opsSTN[idx].getLocation(),
-							"Module name (" + sel.opNames[idx].toString() + ") not allowed here.");
+					errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							sel.opsSTN[idx].getLocation(),
+							"Module name (%s) not allowed here.",
+							sel.opNames[idx].toString());
 					return nullOAN;
 				}
 				; // if
@@ -791,6 +829,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				/****************************************************************
 				 * A version of curNode "cast" as a SymbolNode. *
 				 ****************************************************************/
+				curNameLoc = extendedBy(curNameLoc, sel.opsSTN[idx].getLocation());
 				curName = newName;
 				switch (curSymbolNode.getKind()) {
 				case ConstantDeclKind:
@@ -808,10 +847,16 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					 * but I wouldn't swear to it. *
 					 **************************************************************/
 					if (idx != 0) {
-						errors.addAbort(sel.selSTN.getLocation(), "Internal error: impossible naming of declaration.");
+						throw errors.addMessage(
+							ErrorCode.INTERNAL_ERROR,
+							sel.selSTN.getLocation(),
+							"Internal error: impossible naming of declaration."
+						);
 					} else if (sel.ops.length != 1) {
-						errors.addError(sel.opsSTN[idx].getLocation(),
-								"Cannot take subexpression of `" + curName.toString() + "'.");
+						errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+								sel.opsSTN[idx].getLocation(),
+								"Cannot take subexpression of `%s'.",
+								curName.toString());
 						return nullOAN;
 					} // ;
 
@@ -850,9 +895,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * +cal then if opDefArityFound + Len(tempArgs) # nodeArity *
 						 **************************************************************/
 						if (opDefArityFound + tempArgs.size() != nodeArity) {
-							errors.addError((opArgs == null) ? sel.selSTN.getLocation() : sel.args[idx].getLocation(),
-									"The operator " + curName.toString() + " requires " + (nodeArity - opDefArityFound)
-											+ " arguments.");
+							errors.addMessage(ErrorCode.OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+									(opArgs == null) ? sel.selSTN.getLocation() : sel.args[idx].getLocation(),
+									"The operator %s requires %s arguments.",
+									curName.toString(),
+									(nodeArity - opDefArityFound));
 							return nullOAN;
 						}
 						; // if
@@ -873,7 +920,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							 * curSymbolNode. *
 							 **********************************************************/
 							opDefArgs.addElement(generateExprOrOpArg(curSymbolNode, sel.opsSTN[idx],
-									i + opDefArityFound, (TreeNode) tempArgs.elementAt(i), cm));
+									i + opDefArityFound, tempArgs.elementAt(i), cm));
 						}
 						; // end for
 
@@ -896,8 +943,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 					if (curNode.getKind() == ModuleInstanceKind) {
 						if ((idx == sel.ops.length - 1) && !(isDef || isFact)) {
-							errors.addError(sel.opsSTN[idx].getLocation(),
-									"Operator name " + curName.toString() + " is incomplete.");
+							errors.addMessage(ErrorCode.OPERATOR_NAME_INCOMPLETE,
+									sel.opsSTN[idx].getLocation(),
+									"Operator name %s is incomplete.",
+									curName.toString());
 							return nullOAN;
 						}
 						;
@@ -912,8 +961,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 **************************************************************/
 						if ((curNode.getKind() == UserDefinedOpKind) && (!((OpDefNode) curNode).isDefined)
 								&& (sel.ops.length != 1)) {
-							errors.addError(sel.opsSTN[idx].getLocation(), "Subexpression of  `" + curName.toString()
-									+ "' used inside the operator's definition.");
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
+									"Subexpression of  `%s' used inside the operator's definition.",
+									curName.toString());
 							return nullOAN;
 						}
 						;
@@ -944,6 +995,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							}
 							; // for
 							curName = null;
+							curNameLoc = null;
 							if (sel.ops[idx + 1] == NameSel) {
 								mode = FollowingLabels;
 							} else {
@@ -955,7 +1007,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							}
 							; // for
 							opDefArityFound = 0;
-							opDefArgs = new Vector();
+							opDefArgs = new Vector<>();
 
 							/************************************************************
 							 * If newNode = null, then I think there's an error. It * should be caught
@@ -984,8 +1036,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					break;
 
 				default:
-					errors.addAbort(sel.opsSTN[idx].getLocation(), "Internal error: unexpected node kind.");
-					break;
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						sel.opsSTN[idx].getLocation(),
+						"Internal error: unexpected node kind."
+					);
 				}
 				; // switch (curSymbolNode.getKind())
 
@@ -998,15 +1053,22 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (((prevMode == FindingOpName) && (curNode.getKind() != UserDefinedOpKind)
 						&& (curNode.getKind() != ThmOrAssumpDefKind))
 						|| ((prevMode != FindingOpName) && (curNode.getKind() != LabelKind))) {
-					errors.addAbort(sel.selSTN.getLocation(), "Unexpected node kind in FollowingLabels mode.");
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						sel.selSTN.getLocation(),
+						"Unexpected node kind in FollowingLabels mode."
+					);
 				}
 				;
 
 				LabelNode newLabelNode = ((OpDefOrLabelNode) curNode).getLabel(sel.opNames[idx]);
 
 				if (newLabelNode == null) {
-					errors.addError(sel.opsSTN[idx].getLocation(),
-							"Cannot find label `" + sel.opNames[idx].toString() + "'.");
+					// This would be a general "unknown operator" error
+					errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+							sel.opsSTN[idx].getLocation(),
+							"Cannot find label `%s'.",
+							sel.opNames[idx].toString());
 					return nullOAN;
 				}
 				;
@@ -1014,10 +1076,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				curNode = newLabelNode;
 
 				if (illegalLabelRef(newLabelNode, sel.opsSTN[idx])) {
-					errors.addError(sel.opsSTN[idx].getLocation(),
-							"Accessing subexpression labeled `" + sel.opNames[idx].toString()
-									+ "' of ASSUME/PROVE clause within the scope of "
-									+ "a declaration\n from outside that declaration's scope.");
+					errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							sel.opsSTN[idx].getLocation(),
+							"Accessing subexpression labeled `%s' of ASSUME/PROVE clause within the scope of a "
+								+ "declaration\n"
+								+ " from outside that declaration's scope.",
+							sel.opNames[idx].toString());
 					return nullOAN;
 				}
 				;
@@ -1029,8 +1093,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					 ****************************************************************/
 					if (newLabelNode
 							.getArity() != ((sel.args[idx] == null) ? 0 : (sel.args[idx].heirs().length - 1) / 2)) {
-						errors.addError(sel.opsSTN[idx].getLocation(),
-								"Label `" + sel.opNames[idx].toString() + "' used with wrong number of arguments.");
+						errors.addMessage(ErrorCode.LABEL_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+								sel.opsSTN[idx].getLocation(),
+								"Label `%s' used with wrong number of arguments.",
+								sel.opNames[idx].toString());
 						return nullOAN;
 					}
 					;
@@ -1064,21 +1130,30 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (sel.ops[idx] == ColonSel) {
 					if ((prevMode == FindingSubExpr) || !(((idx == sel.ops.length - 1) && (prevMode == FindingOpName))
 							|| ((idx < sel.ops.length - 1) && (sel.ops[idx + 1] == NameSel)))) {
-						errors.addError(sel.opsSTN[idx].getLocation(),
+						errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+								sel.opsSTN[idx].getLocation(),
 								"`!:' can be used only after a name and either at the "
 										+ "end after an\noperator name or before an operator name.");
 						return nullOAN;
 					} // if ( (prevMode == FindingSubExpr) ...)
 				} // if (sel.ops[idx] == ColonSel)
 				else if (curNode == null) {
-					errors.addError(sel.opsSTN[idx].getLocation(), "Subexpression selection failed, probably due to "
-							+ "an error in the selected expression.");
+					errors.addMessage(
+						ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+						sel.opsSTN[idx].getLocation(),
+						"Subexpression selection failed, probably due to "
+						+ "an error in the selected expression."
+					);
 					return nullOAN;
 				} else if (curNode.getKind() == LetInKind) {
 					if (ArgNum(sel.ops[idx], 1) == 1) {
 						curNode = ((LetInNode) curNode).getBody();
 					} else {
-						errors.addError(sel.opsSTN[idx].getLocation(), "A LET/IN expression has only one operand.");
+						errors.addMessage(
+							ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							sel.opsSTN[idx].getLocation(),
+							"A LET/IN expression has only one operand."
+						);
 						return nullOAN;
 					}
 					;
@@ -1093,7 +1168,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						int temp = ArgNum(sel.ops[idx], opNode.getArity());
 						if (temp == -1) {
 							reportSelectorError(sel, idx);
-//               errors.addError(sel.opsSTN[idx].getLocation(),
+//               errors.addMessage(sel.opsSTN[idx].getLocation(),
 //                               "NoNexistent operand specified by `"
 //                                + sel.opNames[idx].toString() + "'.");
 							return nullOAN;
@@ -1108,7 +1183,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 							int temp = ArgNum(sel.ops[idx], curArgs.length);
 							if (temp == -1) {
-//                 errors.addError(sel.opsSTN[idx].getLocation(),
+//                 errors.addMessage(sel.opsSTN[idx].getLocation(),
 //                                 "NonExistent operand specified by `"
 //                                  + sel.opNames[idx].toString() + "'.");
 								reportSelectorError(sel, idx);
@@ -1117,8 +1192,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							;
 							curOpApplNode = (OpApplNode) curArgs[temp - 1];
 							if (curOpApplNode.getOperator().getName() != OP_pair) {
-								errors.addAbort(sel.opsSTN[idx].getLocation(),
-										"Internal error: Expecting $Pair and didn't find it.");
+								throw errors.addMessage(
+									ErrorCode.INTERNAL_ERROR,
+									sel.opsSTN[idx].getLocation(),
+									"Internal error: Expecting $Pair and didn't find it."
+								);
 							}
 							;
 							curNode = curOpApplNode.getArgs()[1];
@@ -1126,7 +1204,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 						else if (opNode.getName() == OP_case) { // $Case
 							if (idx == sel.ops.length - 1) {
-								errors.addError(sel.opsSTN[idx].getLocation(),
+								errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+										sel.opsSTN[idx].getLocation(),
 										"Subexpression of CASE must have form !i!j.");
 								return nullOAN;
 							}
@@ -1139,14 +1218,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							;
 							curOpApplNode = (OpApplNode) curArgs[temp - 1];
 							if (curOpApplNode.getOperator().getName() != OP_pair) {
-								errors.addAbort(sel.opsSTN[idx].getLocation(),
-										"Internal error: Expecting $Pair and didn't find it.");
+								throw errors.addMessage(
+									ErrorCode.INTERNAL_ERROR,
+									sel.opsSTN[idx].getLocation(),
+									"Internal error: Expecting $Pair and didn't find it."
+								);
 							}
 							;
 							idx = idx + 1;
 							temp = ArgNum(sel.ops[idx], 2);
 							if (temp == -1) {
-								errors.addError(sel.opsSTN[idx].getLocation(),
+								errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+										sel.opsSTN[idx].getLocation(),
 										"Second selector for CASE subexpression must specify "
 												+ " one of two operands.");
 								return nullOAN;
@@ -1154,7 +1237,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							;
 							curNode = curOpApplNode.getArgs()[temp - 1];
 							if (curNode == null) {
-								errors.addError(sel.opsSTN[idx].getLocation(), "Selecting OTHER in a CASE statement.");
+								errors.addMessage(
+									ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
+									"Selecting OTHER in a CASE statement."
+								);
 								return nullOAN;
 							}
 							;
@@ -1178,8 +1265,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							 * * Change made 25 Oct 2007. *
 							 ************************************************************/
 							if (temp > 1) {
-								errors.addError(sel.opsSTN[idx].getLocation(),
-										"Selecting subexpression of an " + "EXCEPT not yet implemented.");
+								errors.addMessage(
+									ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
+									"Selecting subexpression of an EXCEPT not yet implemented."
+								);
 								return nullOAN;
 							}
 							;
@@ -1191,8 +1281,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							if (temp > 1) {
 								curOpApplNode = (OpApplNode) curNode;
 								if (curOpApplNode.getOperator().getName() != OP_pair) {
-									errors.addAbort(sel.opsSTN[idx].getLocation(),
-											"Internal error: Expecting $Pair and didn't find it.");
+									throw errors.addMessage(
+										ErrorCode.INTERNAL_ERROR,
+										sel.opsSTN[idx].getLocation(),
+										"Internal error: Expecting $Pair and didn't find it."
+									);
 								}
 								;
 								curNode = curOpApplNode.getArgs()[1];
@@ -1266,10 +1359,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 										 *****************************************************/
 										int numOfArgs = (sel.args[idx].heirs().length - 1) / 2;
 										if (temp.length != numOfArgs) {
-											errors.addError(sel.opsSTN[idx].getLocation(),
-													"Selector with " + numOfArgs
-															+ " argument(s) used for quantifier with " + temp.length
-															+ " bound identifier(s).");
+											errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+													sel.opsSTN[idx].getLocation(),
+													"Selector with %s argument(s) used for quantifier with %s bound identifier(s).",
+													numOfArgs,
+													temp.length);
 											return nullOAN;
 										}
 										;
@@ -1299,8 +1393,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					} // else if (opNode.getKind() == BuiltInKind)
 
 					else {
-						errors.addError(sel.opsSTN[idx].getLocation(), "Choosing operand `"
-								+ selectorItemToString(sel, idx) + "' of subexpression with no operands.");
+						errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+								sel.opsSTN[idx].getLocation(),
+								"Choosing operand `%s' of subexpression with no operands.",
+								selectorItemToString(sel, idx));
 						return nullOAN;
 					}
 					;
@@ -1319,7 +1415,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * AssumeProve, but with inAPsuffices set * to true. *
 						 **************************************************************/
 						if (ArgNum(sel.ops[idx], 1) != 1) {
-							errors.addError(sel.opsSTN[idx].getLocation(),
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
 									"Accessing non-existent subexpression of " + "a SUFFICES");
 							return nullOAN;
 						}
@@ -1339,7 +1436,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						;
 
 						if (illegalAPPosRef(curAPNode, temp)) {
-							errors.addError(sel.opsSTN[idx].getLocation(),
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
 									"Accessing ASSUME/PROVE clause within the scope of "
 											+ "a declaration\n from outside that declaration's scope.");
 							return nullOAN;
@@ -1356,7 +1454,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 								 * Extra conjunct added to if test to allow selection of a * NEW clause as a
 								 * fact. *
 								 ************************************************************/
-								errors.addError(sel.opsSTN[idx].getLocation(),
+								errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+										sel.opsSTN[idx].getLocation(),
 										"Selected a subexpression of a NEW clause of an ASSUME.");
 								return nullOAN;
 							}
@@ -1370,24 +1469,29 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				else if (curNode.getKind() == OpArgKind) {
 					SymbolNode opNode = ((OpArgNode) curNode).getOp();
 					if ((opNode.getKind() != UserDefinedOpKind) || (opNode.getName() != S_lambda)) {
-						errors.addError(sel.opsSTN[idx].getLocation(),
+						errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+								sel.opsSTN[idx].getLocation(),
 								"Trying to select subexpression of an operator argument.");
 						return nullOAN;
 					}
 					;
 					OpDefNode opDefOpNode = (OpDefNode) opNode;
 					if ((sel.ops[idx] != NullSel) && (sel.ops[idx] != AtSel)) {
-						errors.addError(sel.opsSTN[idx].getLocation(),
-								"Cannot use !" + sel.opNames[idx].toString() + " to select subexpression of a LAMBDA.");
+						errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+								sel.opsSTN[idx].getLocation(),
+								"Cannot use !%s to select subexpression of a LAMBDA.",
+								sel.opNames[idx].toString());
 						return nullOAN;
 					}
 					;
 					if (sel.ops[idx] == NullSel) {
 						int numOfArgs = (sel.args[idx].heirs().length - 1) / 2;
 						if (opDefOpNode.getArity() != numOfArgs) {
-							errors.addError(sel.opsSTN[idx].getLocation(),
-									"Selector with " + numOfArgs + "arguments used for LAMBDA expression taking "
-											+ opDefOpNode.getArity() + " arguments.");
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
+									"Selector with %s arguments used for LAMBDA expression taking %s arguments.",
+									numOfArgs,
+									opDefOpNode.getArity());
 							return nullOAN;
 						}
 						;
@@ -1406,15 +1510,19 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 				else if ((curNode.getKind() == UserDefinedOpKind) || (curNode.getKind() == BuiltInKind)
 						|| (curNode.getKind() == NumberedProofStepKind)) {
-					errors.addAbort(sel.opsSTN[idx].getLocation(),
-							"Internal error: " + " Should not have been able to select this node.");
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						sel.opsSTN[idx].getLocation(),
+						"Internal error: " + " Should not have been able to select this node."
+					);
 				} // else if (curNode.getKind() == UserDefinedOpKind) || ...
 
 				else if ((curNode.getKind() == AtNodeKind) || (curNode.getKind() == DecimalKind)
 						|| (curNode.getKind() == NumeralKind) || (curNode.getKind() == StringKind)
 						|| (curNode.getKind() == FormalParamKind) || (curNode.getKind() == ConstantDeclKind)
 						|| (curNode.getKind() == VariableDeclKind) || (curNode.getKind() == BoundSymbolKind)) {
-					errors.addError(sel.opsSTN[idx].getLocation(),
+					errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							sel.opsSTN[idx].getLocation(),
 							"Selecting subexpression of expression that has none.");
 					return nullOAN;
 				} // else if (curNode.getKind() == AtNodeKind) || ...
@@ -1425,7 +1533,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				} // else if (curNode.getKind() == LabelKind)
 
 				else {
-					errors.addAbort(sel.opsSTN[idx].getLocation(), "Internal error: " + " Unknown node kind.");
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						sel.opsSTN[idx].getLocation(),
+						"Internal error: Unknown node kind."
+					);
 				}
 				; // end last else of if sel.ops[idx] != ColonSel
 
@@ -1449,13 +1561,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 							mode = FindingOpName;
 							firstFindingOpName = false;
 						} else {
-							errors.addError(sel.opsSTN[idx].getLocation(),
+							errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+									sel.opsSTN[idx].getLocation(),
 									"A name selector here must be from a LET clause.");
 							return nullOAN;
 						}
 					} // if (sel.ops[idx+1] == NameSel)
 					else if (sel.ops[idx + 1] == ColonSel) {
-						errors.addError(sel.opsSTN[idx].getLocation(), "!: should not follow an operand selector.");
+						errors.addMessage(
+							ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							sel.opsSTN[idx].getLocation(),
+							"!: should not follow an operand selector."
+						);
 						return nullOAN;
 					}
 				}
@@ -1465,7 +1582,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				break; // case FindingSubExpr
 
 			default:
-				errors.addAbort(sel.selSTN.getLocation(), "Internal error: Unexpected mode");
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					sel.selSTN.getLocation(),
+					"Internal error: Unexpected mode"
+				);
 			} // switch (mode)
 			idx++;
 		} // while idx <
@@ -1484,7 +1605,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				return (AssumeProveNode) curNode;
 			}
 			;
-			errors.addError(sel.selSTN.getLocation(), "Selected ASSUME/PROVE instead of expression.");
+			errors.addMessage(
+				ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+				sel.selSTN.getLocation(),
+				"Selected ASSUME/PROVE instead of expression."
+			);
 			return nullOAN;
 		}
 		;
@@ -1498,7 +1623,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				return (LevelNode) curNode;
 			}
 			;
-			errors.addError(sel.selSTN.getLocation(), "Selected a NEW declaration as an expression or operator.");
+			errors.addMessage(
+				ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+				sel.selSTN.getLocation(),
+				"Selected a NEW declaration as an expression or operator."
+			);
 			return nullOAN;
 		}
 		;
@@ -1521,13 +1650,21 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 																													// +cal
 																													// code
 					((curNode.getKind() == ModuleInstanceKind) && isDef))) {
-				errors.addError(sel.selSTN.getLocation(), "DEF clause entry should describe a defined operator.");
+				errors.addMessage(
+					ErrorCode.SYMBOL_UNDEFINED,
+					sel.selSTN.getLocation(),
+					"DEF clause entry should describe a defined operator."
+				);
 				return nullOAN;
 			}
 			;
 			if ((curNode.getKind() == NumberedProofStepKind)
 					&& (((OpDefNode) curNode).getStepNode().getKind() != DefStepKind)) {
-				errors.addError(sel.selSTN.getLocation(), "DEF clause entry refers to a non-definition step.");
+				errors.addMessage(
+					ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					sel.selSTN.getLocation(),
+					"DEF clause entry refers to a non-definition step."
+				);
 				return nullOAN;
 			}
 			return (LevelNode) curNode;
@@ -1535,8 +1672,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		; // if (expectedArity < 0)
 
 		if (curNode.getKind() == NumberedProofStepKind) {
-			errors.addError(sel.selSTN.getLocation(), isFact ? "Step number of non-fact used as a fact"
-					: "Step number of non-expression step used as an expression.");
+			errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					sel.selSTN.getLocation(),
+					"%s",
+					isFact ? "Step number of non-fact used as a fact" : "Step number of non-expression step used as an expression.");
 			return nullOAN;
 		}
 
@@ -1553,8 +1692,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			;
 
 			if (expectedArity != temp) {
-				errors.addError(sel.selSTN.getLocation(),
-						"Expected arity " + expectedArity + " but found operator of arity " + temp + ".");
+				errors.addMessage(ErrorCode.HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
+						sel.selSTN.getLocation(),
+						"Expected arity %s but found operator of arity %s.",
+						expectedArity,
+						temp);
 				return nullOAN;
 			}
 			;
@@ -1567,7 +1709,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		ExprOrOpArgNode[] opDefArgArray = new ExprOrOpArgNode[opDefArgs.size()];
 		for (int i = 0; i < opDefArgs.size(); i++) {
-			opDefArgArray[i] = (ExprOrOpArgNode) opDefArgs.elementAt(i);
+			opDefArgArray[i] = opDefArgs.elementAt(i);
 		}
 		; // for
 
@@ -1584,8 +1726,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				nodeParams = ((OpDefNode) curNode).getParams();
 			} else {
 				if (curNode.getKind() != ThmOrAssumpDefKind) {
-					errors.addAbort(sel.opsSTN[sel.opsSTN.length - 1].getLocation(),
-							"Internal Error: " + " Found unexpected node kind after FindingOpName");
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						sel.opsSTN[sel.opsSTN.length - 1].getLocation(),
+						"Internal Error: Found unexpected node kind after FindingOpName"
+					);
 				}
 				;
 				nodeParams = ((ThmOrAssumpDefNode) curNode).getParams();
@@ -1613,7 +1758,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					/*****************************************************************
 					 * Formal parameter eoag is an ordinary (non-operator) parameter. *
 					 *****************************************************************/
-					eoag = new OpApplNode(newpm, new ExprNode[0], sel.selSTN, cm);
+					eoag = new OpApplNode(newpm, new ExprNode[0], sel.selSTN, cm, errors);
 				} else {
 					/*****************************************************************
 					 * Formal parameter eoag is an operator parameter. *
@@ -1628,7 +1773,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			SymbolNode curSymNode = (SymbolNode) curNode;
 			curNode = new OpApplNode(curSymNode, temp, // opDefArgArray,
 					sel.selSTN, // TreeNode
-					cm);
+					cm, errors);
 
 		}
 		;// if (prevMode == FindingOpName) ...
@@ -1643,7 +1788,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * +cal: if expectedArity = 0 then ... elsif *
 			 *********************************************************************/
 			if (expectedArity == 0) {
-				errors.addError(sel.selSTN.getLocation(), "Selected operator argument when expression expected.");
+				errors.addMessage(
+					ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+					sel.selSTN.getLocation(),
+					"Selected operator argument when expression expected."
+				);
 				return nullOAN;
 			}
 			;
@@ -1653,8 +1802,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 *********************************************************************/
 			int temp = params.size() + curOpArgNode.getArity();
 			if (expectedArity != temp) {
-				errors.addError(sel.selSTN.getLocation(), "Expected operator of arity " + expectedArity
-						+ " but selected operator has arity " + temp + ".");
+				errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+						sel.selSTN.getLocation(),
+						"Expected operator of arity %s but selected operator has arity %s.",
+						expectedArity,
+						temp);
 				return nullOAN;
 			}
 			;
@@ -1675,7 +1827,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				}
 				; // for
 				curNode = new OpApplNode(curOpArgNode.getOp(), opDefArgArray, sel.selSTN, // TreeNode
-						cm);
+						cm, errors);
 			}
 			; // if (params.size() + ...)
 
@@ -1697,7 +1849,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * curNode is a LabelNode naming an ASSUME/PROVE. *
 		 ***********************************************************/
 		) {
-			errors.addError(sel.selSTN.getLocation(), "ASSUME/PROVE used where an expression is required.");
+			errors.addMessage(
+				ErrorCode.ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED,
+				sel.selSTN.getLocation(),
+				"ASSUME/PROVE used where an expression is required."
+			);
 			return nullOAN;
 		}
 		;
@@ -1730,7 +1886,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * OP_suffices added by LL 16 Feb 2009. *
 			 *******************************************************************/
 			if (exprType != null) {
-				errors.addError(sel.selSTN.getLocation(), exprType + " proof step selected instead of expression.");
+				errors.addMessage(
+					ErrorCode.PROOF_STEP_NON_EXPRESSION_USED_AS_EXPRESSION,
+					sel.selSTN.getLocation(),
+					"%s proof step selected instead of expression.",
+					exprType
+				);
 				return nullOAN;
 			}
 			;
@@ -1757,7 +1918,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				/*******************************************************************
 				 * expectedArity = 0 *
 				 *******************************************************************/
-				OpApplNode oan = new OpApplNode(curSymbolNode, opDefArgArray, sel.selSTN, cm);
+				OpApplNode oan = new OpApplNode(curSymbolNode, opDefArgArray, sel.selSTN, cm, errors);
 				oan.subExpressionOf = subExprOf;
 				return oan;
 			} // if (expectedArity > 0)
@@ -1786,7 +1947,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			if (isFact || isDef) {
 				return (OpDefNode) curNode;
 			} else {
-				errors.addError(sel.selSTN.getLocation(), "Module instantiation selected instead of expression.");
+				// This would be an "incomplete name" error.
+				errors.addMessage(
+					ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					sel.selSTN.getLocation(),
+					"Module instantiation selected instead of expression."
+				);
 				return nullOAN;
 			}
 		}
@@ -1795,7 +1961,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * curNode should be an expression node. *
 		 ***********************************************************************/
 		if (!(curNode instanceof ExprNode)) {
-			errors.addAbort(sel.selSTN.getLocation(), "Internal error: Expected expression node.");
+			throw errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				sel.selSTN.getLocation(),
+				"Internal error: Expected expression node."
+			);
 		}
 		;
 		ExprNode curExprNode = (ExprNode) curNode;
@@ -1810,13 +1980,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			Object substOb = substInPrefix.elementAt(temp - 1);
 			if (substOb instanceof SubstInNode) {
 				SubstInNode subst = (SubstInNode) substOb;
-				curExprNode = new SubstInNode(subst.stn, subst.getSubsts(), curExprNode, subst.getInstantiatingModule(),
-						subst.getInstantiatedModule());
+				curExprNode = new SubstInNode(subst, curExprNode, errors);
 			} else {
 				APSubstInNode subst = (APSubstInNode) substOb;
-				curExprNode = new SubstInNode(subst.stn, subst.getSubsts(), curExprNode, subst.getInstantiatingModule(),
-						subst.getInstantiatedModule());
-
+				curExprNode = new SubstInNode(subst, curExprNode, errors);
 			}
 			temp = temp - 1;
 		}
@@ -1827,7 +1994,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		FormalParamNode[] paramsArray = new FormalParamNode[params.size()];
 		for (int i = 0; i < params.size(); i++) {
-			paramsArray[i] = (FormalParamNode) params.elementAt(i);
+			paramsArray[i] = params.elementAt(i);
 		}
 		;
 
@@ -1854,8 +2021,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		if (expectedArity > 0) {
 			if (paramsArray.length != expectedArity) {
-				errors.addError(sel.selSTN.getLocation(), "Expected operator argument with arity " + expectedArity
-						+ " but found one of arity " + paramsArray.length + ".");
+				// Another duplicate arity check.
+				errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+						sel.selSTN.getLocation(),
+						"Expected operator argument with arity %s but found one of arity %s.",
+						expectedArity,
+						paramsArray.length);
 				return nullOAN;
 			}
 			;
@@ -1866,8 +2037,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * expectedArity = 0 * +cal: else if Len(params) # Len(allArgs) *
 		 ***********************************************************************/
 		if (paramsArray.length != allArgs.size()) {
-			errors.addError(sel.selSTN.getLocation(),
-					"Expected " + paramsArray.length + " arguments but found " + allArgs.size() + ".");
+			// Another duplicate arity check.
+			errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					sel.selSTN.getLocation(),
+					"Expected %s arguments but found %s.",
+					paramsArray.length,
+					allArgs.size());
 			return nullOAN;
 		}
 		;
@@ -1896,15 +2071,30 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		ExprOrOpArgNode[] allArgsArray = new ExprOrOpArgNode[allArgs.size()];
 		for (int i = 0; i < allArgs.size(); i++) {
-			allArgsArray[i] = (ExprOrOpArgNode) allArgs.elementAt(i);
+			allArgsArray[i] = allArgs.elementAt(i);
 		}
 		;
 
-		OpApplNode oan = new OpApplNode(newLambda, allArgsArray, sel.selSTN, cm);
+		OpApplNode oan = new OpApplNode(newLambda, allArgsArray, sel.selSTN, cm, errors);
 		oan.subExpressionOf = subExprOf;
 		return oan;
 
 	} // selectorToNode
+
+	/**
+	 * The location of a compound name extended by the next part of it. Both parts
+	 * are expected to be in the same module, the second one following the first.
+	 *
+	 * @param name The location of the name so far, or null if it has no parts yet.
+	 * @param part The location of the part extending it.
+	 * @return The location spanning both.
+	 */
+	private static Location extendedBy(final Location name, final Location part) {
+		return null == name
+				? part
+				: new Location(name.sourceAsUniqueString(), name.beginLine(), name.beginColumn(), part.endLine(),
+						part.endColumn());
+	}
 
 	private static String selectorItemToString(Selector sel, int idx) {
 		String selStr = sel.opNames[idx].toString();
@@ -1922,8 +2112,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * Just a method to perform error reporting when an error is detected * when
 		 * executing selectorToNode. *
 		 ***********************************************************************/
-		errors.addError(sel.opsSTN[idx].getLocation(),
-				"Nonexistent operand specified by `" + selectorItemToString(sel, idx) + "'.");
+		errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+				sel.opsSTN[idx].getLocation(),
+				"Nonexistent operand specified by `%s'.",
+				selectorItemToString(sel, idx));
 	}
 
 	private boolean isNullSelection(SemanticNode node, Selector sel, int idx) {
@@ -1935,8 +2127,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		boolean val = (node == null);
 		if (val) {
-			errors.addError(sel.opsSTN[idx].getLocation(), "An unexpected null node specified by "
-					+ selectorItemToString(sel, idx) + "'." + "\nThis is probably due to a previous error.");
+			errors.addMessage(ErrorCode.INTERNAL_ERROR,
+					sel.opsSTN[idx].getLocation(),
+					"An unexpected null node specified by '%s'.\nThis is probably due to a previous error.",
+					selectorItemToString(sel, idx));
 		}
 		;
 		return val;
@@ -1952,8 +2146,6 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		this.errors = errs;
 		this.moduleTable = moduleTable;
 		this.symbolTable = new SymbolTable(moduleTable, errors);
-		this.excStack = new Stack();
-		this.excSpecStack = new Stack();
 	}
 
 	public final SymbolTable getSymbolTable() {
@@ -2030,7 +2222,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				break;
 
 			case N_OperatorDefinition:
-				processOperator(definitions[lvi], null, currentModule);
+			  currentModule.appendDef(processOperator(definitions[lvi], null, currentModule));
 				break;
 
 			case N_FunctionDefinition:
@@ -2049,7 +2241,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				checkIfInRecursiveSection(definitions[lvi], "A MODULE ");
 				SymbolTable oldSt = symbolTable;
 				symbolTable = new SymbolTable(moduleTable, errors, oldSt);
-				context = new Context(moduleTable, errors);
+				context = new Context(moduleTable);
 				symbolTable.pushContext(context);
 				ModuleNode mn = generateModule(definitions[lvi], currentModule);
 				symbolTable.popContext();
@@ -2093,10 +2285,15 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			case N_UseOrHide:
 				checkIfInRecursiveSection(definitions[lvi], "A USE or HIDE");
 				UseOrHideNode uohn = generateUseOrHide(definitions[lvi], currentModule);
-				uohn.factCheck();
+				uohn.factCheck(errors);
 				// Added 4 Mar 2009.
 				if (uohn.facts.length + uohn.defs.length == 0) {
-					errors.addError(definitions[lvi].getLocation(), "Empty USE or HIDE statement.");
+					// This check should be moved to the syntax level.
+					errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						definitions[lvi].getLocation(),
+						"Empty USE or HIDE statement."
+					);
 				}
 				;
 				currentModule.addTopLevel(uohn);
@@ -2117,24 +2314,17 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				processRecursive(definitions[lvi], currentModule);
 				break;
 			default:
-				errors.addAbort(definitions[lvi].getLocation(), "Internal error: Syntax node of kind "
-						+ definitions[lvi].getKind() + " unsupported " + definitions[lvi].getImage(), true);
-				break;
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					definitions[lvi].getLocation(),
+					"Internal error: Syntax node of kind %s unsupported %s",
+					definitions[lvi].getKind(),
+					definitions[lvi].getImage()
+				);
 			}
 		}
 
 		checkForUndefinedRecursiveOps(currentModule);
-
-		Vector vec = currentModule.recursiveOpDefNodes;
-		for (int i = 0; i < vec.size(); i++) {
-			OpDefNode node = (OpDefNode) vec.elementAt(i);
-// System.out.println("symbol " + node.getName() + ": recSect = " 
-//                    + node.recursiveSection + ", inRecSect = " 
-//                    + node.inRecursiveSection + ", letInLevel = "
-//                    + node.letInLevel);
-		}
-		;
-
 		moduleNestingLevel--;
 		return currentModule;
 
@@ -2144,7 +2334,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	// the ModuleNode to support a getExtends() method that might reasonably
 	// be in the API.
 	private final void processExtendsList(TreeNode treeNodes[], ModuleNode cm) throws AbortException {
-		Vector extendeeVector = new Vector(2);
+		final Vector<ModuleNode> extendeeVector = new Vector<>(2);
 
 		if (treeNodes != null) {
 			// module names in the EXTENDS list are separated by commas; hence incr by 2
@@ -2158,7 +2348,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (extendee == null) {
 					extendee = moduleTable.getModuleNode(extendeeID);
 					if (extendee == null) {
-						errors.addAbort(treeNodes[lvi].getLocation(), "Could not find module " + extendeeID, false);
+						throw errors.addMessage(
+							ErrorCode.INTERNAL_ERROR,
+							treeNodes[lvi].getLocation(),
+							"Could not find module %s",
+							extendeeID
+						);
 					}
 				}
 
@@ -2166,10 +2361,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 				Context context = this.getContext(extendeeID);
 				if (context != null) {
-					symbolTable.getContext().mergeExtendContext(context);
+					symbolTable.getContext().mergeExtendContext(context, errors);
 				} else {
-					errors.addError(treeNodes[lvi].getLocation(),
-							"Couldn't find context for module `" + extendeeID + "'.");
+					errors.addMessage(ErrorCode.INTERNAL_ERROR,
+							treeNodes[lvi].getLocation(),
+							"Couldn't find context for module `%s'.",
+							extendeeID);
 				}
 
 				// copy nonlocal Assumes and Theorems
@@ -2187,10 +2384,6 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	private final void processVariables(TreeNode treeNodes[], ModuleNode cm) {
 		for (int lvi = 1; lvi < treeNodes.length; lvi += 2) {
 			UniqueString us = treeNodes[lvi].getUS();
-
-			if (us == S_at) {
-				errors.addError(treeNodes[lvi].getLocation(), "Attempted to declare '@' as a variable.");
-			}
 
 			// The next line has its side-effects in the constructor; in particular,
 			// the new OpDeclNode is placed in the symbolTble there.
@@ -2234,7 +2427,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			us = ss[1].getUS();
 			arity = 1;
 		} else {
-			errors.addError(treeNode.getLocation(), "Unknown parameter declaration `" + treeNode.getUS() + "'.");
+			// There isn't any sort of other *fix type in the language, so
+			// this check seems unreachable.
+			errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+				treeNode.getLocation(),
+				"Unknown parameter declaration `%s'.",
+				treeNode.getUS());
 		}
 //    SymbolNode symbolNode = 
 		SymbolTable st = null;
@@ -2253,10 +2451,6 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 	private final void processParameters(TreeNode treeNodes[], ModuleNode cm) {
 		for (int lvi = 1; lvi < treeNodes.length; lvi += 2) {
-			if (treeNodes[lvi].getUS() == S_at) {
-				errors.addError(treeNodes[lvi].getLocation(), "Attempted to declare '@' as a constant.");
-			}
-			;
 			OpDeclNode odn = buildParameter(treeNodes[lvi], ConstantDeclKind, ConstantLevel, cm, true);
 			/*******************************************************************
 			 * We throw away the OpDeclNode because, when it was constructed, * it was added
@@ -2279,7 +2473,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 * It creates an OpDef node and puts it * in ModuleNode cm's set of definitions.
 	 * *
 	 ************************************************************************/
-	private final void processOperator(TreeNode treeNode, Vector defs, ModuleNode cm) throws AbortException {
+	final OpDefNode processOperator(TreeNode treeNode, Vector<SemanticNode> defs, ModuleNode cm) throws AbortException {
 		TreeNode syntaxTreeNode = treeNode;
 		UniqueString name = null;
 		int arity = 0;
@@ -2287,7 +2481,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		TreeNode[] children = syntaxTreeNode.one();
 		TreeNode[] ss = children[0].heirs();
 		FormalParamNode[] params = null;
-		Context ctxt = new Context(moduleTable, errors);
+		Context ctxt = new Context(moduleTable);
 		boolean isRecursive = false;
 		/*********************************************************************
 		 * Will be set to true if this operator was declared in a RECURSIVE * statement.
@@ -2364,7 +2558,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			// Process the operator
 			name = Operators.resolveSynonym(ss[1].getUS());
 		} else {
-			errors.addError(children[0].getLocation(), "Unknown parameter declaration `" + children[0].getUS() + "'.");
+			errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				children[0].getLocation(),
+				"Unknown parameter declaration `%s'.",
+				children[0].getUS()
+			);
 		}
 
 		/***********************************************************************
@@ -2406,8 +2605,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					}
 					; // if
 					if (!paramsMatch) {
-						errors.addError(treeNode.getLocation(), "Definition of " + odn.getName()
-								+ " has different arity than " + "its RECURSIVE declaration.");
+						errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
+								treeNode.getLocation(),
+								"Definition of %s has different arity than its RECURSIVE declaration.",
+								odn.getName());
 					}
 					;
 
@@ -2418,14 +2619,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					 ***************************************************************/
 				} // if (odn.letInLevel == curLevel)
 				else {
-					errors.addError(treeNode.getLocation(),
-							"Recursive operator " + name.toString() + " defined at wrong LET/IN level.");
+					errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_DEFINED_IN_WRONG_LET_IN_LEVEL,
+							treeNode.getLocation(),
+							"Recursive operator %s defined at wrong LET/IN level.",
+							name.toString());
 					odn = null;
 				} // else
 			} // if (odn != null) ...
 			else {
-				errors.addError(treeNode.getLocation(),
-						"Operator " + name.toString() + " already defined or declared.");
+				errors.addMessage(ErrorCode.SYMBOL_REDEFINED,
+						treeNode.getLocation(),
+						"Operator %s already defined or declared.",
+						name.toString());
 			}
 		} // if (symbolNode != null)
 
@@ -2460,7 +2665,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		} // else
 
-		Hashtable ht = popLabelNodeSet();
+		final Hashtable<UniqueString, LabelNode> ht = popLabelNodeSet();
 		/*********************************************************************
 		 * Succeed or fail, we must execute popLabelNodeSet to match the * previous
 		 * pushLS. *
@@ -2468,19 +2673,16 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		if (odn != null) {
 			odn.setLabels(ht);
 		}
-		;
-		/*********************************************************************
-		 * If there was no error, then odn is an OpDefNode and we must set * it labels
-		 * field. *
-		 *********************************************************************/
-		cm.appendDef(symbolNode);
+
 		/*******************************************************************
 		 * Add the new OpDefNode to the current module's set of * definitions. *
 		 *******************************************************************/
 		// defs is non-null iff this definition is in the Let part of a
 		// Let-In expression
 		if (defs != null)
-			defs.addElement(symbolNode);
+			defs.addElement((OpDefNode)symbolNode);
+
+		return (OpDefNode)symbolNode;
 	} // processOperator
 
 	private final void processQuantBoundArgs(TreeNode[] treeNodeA, // node whose children include
@@ -2539,7 +2741,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	}
 
 	// Process a function definition
-	private final void processFunction(TreeNode treeNode, Vector defs, ModuleNode cm) throws AbortException {
+	private final void processFunction(TreeNode treeNode, final Vector<SemanticNode> defs, ModuleNode cm) throws AbortException {
 		TreeNode syntaxTreeNode = treeNode;
 		boolean local = syntaxTreeNode.zero() != null;
 		TreeNode[] ss = syntaxTreeNode.one();
@@ -2557,7 +2759,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		boolean[] tuples = new boolean[ql];
 		ExprNode[] domains = new ExprNode[ql];
 		ExprNode[] lhs = new ExprNode[1];
-		Context newContext = new Context(moduleTable, errors);
+		Context newContext = new Context(moduleTable);
 		boolean isRecursive = false;
 		/*********************************************************************
 		 * Will be set to true if this operator was declared in a RECURSIVE * statement.
@@ -2634,20 +2836,26 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						/*************************************************************
 						 * RECURSIVE declaration had parameters. *
 						 *************************************************************/
-						errors.addError(treeNode.getLocation(), "Function " + odn.getName()
-								+ " has operator arguments in " + "its RECURSIVE declaration.");
+						errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
+								treeNode.getLocation(),
+								"Function %s has operator arguments in its RECURSIVE declaration.",
+								odn.getName());
 					}
 					;
 				} // if (odn.letInLevel == curLevel)
 				else {
-					errors.addError(treeNode.getLocation(),
-							"Recursive function " + name.toString() + " defined at wrong LET/IN level.");
+					errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_DEFINED_IN_WRONG_LET_IN_LEVEL,
+							treeNode.getLocation(),
+							"Recursive function %s defined at wrong LET/IN level.",
+							name.toString());
 					odn = null;
 				} // else
 			} // if (odn != null) ...
 			else {
-				errors.addError(treeNode.getLocation(),
-						"Function name `" + name.toString() + "' already defined or declared.");
+				errors.addMessage(ErrorCode.SYMBOL_REDEFINED,
+						treeNode.getLocation(),
+						"Function name `%s' already defined or declared.",
+						name.toString());
 			}
 		} // else (symbolNode != null)
 
@@ -2690,7 +2898,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * This isn't really necessary, since we're going to pop the * LS stack below,
 		 * but I hate to have a push without a pop. *
 		 *********************************************************************/
-		Hashtable ht = popLabelNodeSet();
+		final Hashtable<UniqueString, LabelNode> ht = popLabelNodeSet();
 		/*********************************************************************
 		 * The matching pop for the pushLS above. *
 		 *********************************************************************/
@@ -2725,10 +2933,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 	private final ExprNode processLetIn(TreeNode treeNode, TreeNode[] children, ModuleNode cm) throws AbortException {
 		TreeNode[] syntaxTreeNode = children[1].heirs(); // extract LetDefinitions
-		Vector defVec = new Vector(4);
-		Vector instVec = new Vector(1);
+		final Vector<SemanticNode> defVec = new Vector<>(4);
+		final Vector<InstanceNode> instVec = new Vector<>(1);
 
-		Context letCtxt = new Context(moduleTable, errors);
+		Context letCtxt = new Context(moduleTable);
 		symbolTable.pushContext(letCtxt);
 		/*********************************************************************
 		 * Create a new sub-Context for the IN expression, containing the * LET
@@ -2741,7 +2949,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		if (curLevel < MaxLetInLevel) {
 			curLevel++;
 		} else {
-			errors.addAbort(treeNode.getLocation(), "LETs nested more than " + MaxLetInLevel + " deep.");
+			throw errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				treeNode.getLocation(),
+				"LETs nested more than %s deep.",
+				MaxLetInLevel
+			);
 		}
 		;
 		unresolvedCnt[curLevel] = 0;
@@ -2757,7 +2970,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 *********************************************************************/
 			switch (syntaxTreeNode[lvi].getKind()) {
 			case N_OperatorDefinition:
-				processOperator(syntaxTreeNode[lvi], defVec, cm);
+			  cm.appendDef(processOperator(syntaxTreeNode[lvi], defVec, cm));
 				break;
 
 			case N_FunctionDefinition:
@@ -2773,8 +2986,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				break;
 
 			default:
-				errors.addAbort(syntaxTreeNode[lvi].getLocation(),
-						"Internal error: found unexpected syntax " + "tree node in LET.");
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					syntaxTreeNode[lvi].getLocation(),
+					"Internal error: found unexpected syntax tree node in LET."
+				);
 			} // switch
 		} // for
 
@@ -2797,19 +3013,19 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 ***********************************************************************/
 		SymbolNode[] opDefs = new SymbolNode[defVec.size()];
 		for (int i = 0; i < opDefs.length; i++) {
-			opDefs[i] = (SymbolNode) defVec.elementAt(i);
+			opDefs[i] = (SymbolNode)defVec.elementAt(i);
 		}
 
 		InstanceNode[] insts = new InstanceNode[instVec.size()];
 		for (int i = 0; i < insts.length; i++) {
-			insts[i] = (InstanceNode) instVec.elementAt(i);
+			insts[i] = instVec.elementAt(i);
 		}
 		LetInNode letIn = new LetInNode(treeNode, opDefs, insts, body, letCtxt);
 		symbolTable.popContext();
 		return letIn;
 	} // end processLetIn
 
-	private final ExprNode generateExpression(TreeNode treeNode, ModuleNode cm) throws AbortException {
+	final ExprNode generateExpression(TreeNode treeNode, ModuleNode cm) throws AbortException {
 		/***********************************************************************
 		 * Must return an ExprNode that represents an expression, and not a * labeled
 		 * ASSUME/PROVE *
@@ -2836,7 +3052,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return new DecimalNode(children[0].getImage(), children[2].getImage(), treeNode);
 
 		case N_Number:
-			return new NumeralNode(children[0].getImage(), treeNode);
+			return new NumeralNode(children[0].getImage(), treeNode, errors);
 
 		case N_String:
 			return new StringNode(treeNode, true);
@@ -2850,14 +3066,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			sns = new ExprOrOpArgNode[2];
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
 			if (opn == null) {
-				errors.addError(treeNode.getLocation(),
-						"Couldn't resolve infix operator symbol `" + genID.getCompoundIDUS() + "'.");
+				// An unknown infix operator would have been caught at the
+				// syntax parser level. Check almost certainly unreachable.
+				errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+						treeNode.getLocation(),
+						"Couldn't resolve infix operator symbol `%s'.",
+						genID.getCompoundIDUS());
 				return null;
 			}
 
 			sns[0] = generateExpression(children[0], cm);
 			sns[1] = generateExpression(children[2], cm);
-			return new OpApplNode(opn, sns, treeNode, cm);
+			return new OpApplNode(opn, sns, treeNode, cm, errors);
 
 		case N_PrefixExpr:
 			// 1 get gen operator node
@@ -2870,13 +3090,17 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
 
 			if (opn == null) {
-				errors.addError(treeNode.getLocation(),
-						"Couldn't resolve prefix operator symbol `" + genID.getCompoundIDUS() + "'.");
+				// An unknown prefix operator would have been caught at the
+				// syntax parser level. Check almost certainly unreachable.
+				errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+						treeNode.getLocation(),
+						"Couldn't resolve prefix operator symbol `%s'.",
+						genID.getCompoundIDUS());
 				return null;
 			}
 
 			sns[0] = generateExpression(children[1], cm);
-			return new OpApplNode(opn, sns, treeNode, cm); // constructor 2
+			return new OpApplNode(opn, sns, treeNode, cm, errors); // constructor 2
 
 		case N_PostfixExpr:
 			genID = generateGenID(children[1], cm);
@@ -2884,13 +3108,17 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			sns = new ExprNode[1];
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
 			if (opn == null) {
-				errors.addError(treeNode.getLocation(),
-						"Couldn't resolve postfix " + "operator symbol `" + genID.getCompoundIDUS() + "'.");
+				// An unknown postfix operator would have been caught at the
+				// syntax parser level. Check almost certainly unreachable.
+				errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+						treeNode.getLocation(),
+						"Couldn't resolve postfix operator symbol `%s'.",
+						genID.getCompoundIDUS());
 				return null;
 			}
 
 			sns[0] = generateExpression(children[0], cm);
-			return new OpApplNode(opn, sns, treeNode, cm); // constructor 2
+			return new OpApplNode(opn, sns, treeNode, cm, errors); // constructor 2
 
 		case N_Times: // or cartesian product
 			sns = new ExprNode[(children.length + 1) / 2];
@@ -2925,14 +3153,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			SyntaxTreeNode sTreeNode = (SyntaxTreeNode) treeNode;
 			if ((sTreeNode.heirs()[1].getKind() == IDENTIFIER) && (sTreeNode.heirs()[1].getUS() == AtUS)
 					&& (((SyntaxTreeNode) sTreeNode.heirs()[0]).heirs().length == 0)) {
-				if (excStack.empty() || excSpecStack.empty()) {
+				if (excStack.isEmpty() || excSpecStack.isEmpty()) {
 					// if either stack is empty, then @ used in improper EXCEPT context
-					errors.addError(sTreeNode.getLocation(), "@ used where its meaning is not defined.");
+					errors.addMessage(
+						ErrorCode.FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED,
+						sTreeNode.getLocation(),
+						"@ used where its meaning is not defined."
+					);
 					return nullOAN;
 				} else {
 					// So, the context for @ is proper, then construct the
 					// AtNode and return it
-					return new AtNode((OpApplNode) excStack.peek(), (OpApplNode) excSpecStack.peek());
+					return new AtNode(excStack.peekFirst(), excSpecStack.peekFirst());
 				}
 			}
 			;
@@ -2961,14 +3193,14 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * // if the symbol is "@" then check for errors and // return an AtNode if
 		 * none. if (genID.getCompoundIDUS() == S_at) { if (excStack.empty() ||
 		 * excSpecStack.empty()) { // if either stack is empty, then @ used in improper
-		 * EXCEPT context errors.addError(treeNode.getLocation(), "@ used where its
+		 * EXCEPT context errors.addMessage(treeNode.getLocation(), "@ used where its
 		 * meaning is not defined."); } else { // So, the context for @ is proper, then
 		 * construct the // AtNode and return it return new
 		 * AtNode((OpApplNode)excStack.peek(), (OpApplNode)excSpecStack.peek()); } }
 		 * else if (genID.getFullyQualifiedOp() == null || genID.getArgs() == null) { //
 		 * If it is not an "@" symbol, it may still be an unresolved symbol return
 		 * nullOAN; } else if (genID.getFullyQualifiedOp().getKind() == ModuleKind) {
-		 * errors.addError( treeNode.getLocation(), "Module name '" +
+		 * errors.addMessage( treeNode.getLocation(), "Module name '" +
 		 * genID.getFullyQualifiedOp().getName() + "' used as operator."); return
 		 * nullOAN; } else { // but if there are no problems then we are in a situation
 		 * in // which return the appropriate OpApplNode an N_GenID node in // the
@@ -2989,7 +3221,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * SymbolNode symNode = genID.getFullyQualifiedOp() ;
 		 * 
 		 * if (symNode.getKind() == ThmOrAssumpDefKind) {
-		 * errors.addError(treeNode.getLocation(), "Theorem or Assumption name used as
+		 * errors.addMessage(treeNode.getLocation(), "Theorem or Assumption name used as
 		 * expression.") ; }; OpApplNode retVal = // return new OpApplNode(symNode,
 		 * genID.getArgs(), treeNode, cm); functions.recursionCheck(symNode.getName());
 		 * return retVal ; }
@@ -3012,7 +3244,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * be a GeneralId node and an OpArgs node, but let's be * sure. *
 			 *********************************************************************/
 			if ((genIdNode.getKind() != N_GeneralId) || (opApplNode.getKind() != N_OpArgs)) {
-				errors.addAbort(treeNode.getLocation(), "Internal error: OpAppl node with unexpected children.", true);
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					treeNode.getLocation(),
+					"Internal error: OpAppl node with unexpected children."
+				);
 			}
 			;
 
@@ -3115,9 +3351,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						// function itself). Note: one cannot define a function
 						// with 0 arguments in TLA+.
 						if (numArgs >= 2 && numParms != numArgs) {
-							errors.addError(treeNode.getLocation(),
-									"Function '" + ((OpApplNode) sns[0]).getOperator().getName() + "' is defined with "
-											+ numParms + " parameters, but is applied to " + numArgs + " arguments.");
+							errors.addMessage(ErrorCode.FUNCTION_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+									treeNode.getLocation(),
+									"Function '%s' is defined with %s parameters, but is applied to %s arguments.",
+									((OpApplNode) sns[0]).getOperator().getName(),
+									numParms,
+									numArgs);
 							return nullOAN;
 						} // end if
 					} // end if
@@ -3211,18 +3450,40 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return processLetIn(treeNode, children, cm);
 
 		case N_Lambda:
-			errors.addError(treeNode.getLocation(), "LAMBDA expression used where an expression is required.");
+			errors.addMessage(
+				ErrorCode.LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED,
+				treeNode.getLocation(),
+				"LAMBDA expression used where an expression is required."
+			);
 			return null;
 
 		case N_Label:
 			LabelNode ln = generateLabel(treeNode, cm);
 			if (ln.isAssumeProve && !allowLabeledAP) {
-				errors.addError(treeNode.getLocation(), "Labeled ASSUME/PROVE used where an expression is required.");
+				// This is likely unreachable because ASSUME/PROVE statements
+				// can be written only in a few contexts, enforced at the syntax
+				// checker level, and only in those contexts is this method
+				// called with allowLabeledAP set to true. It is possible that
+				// ASSUME/PROVE statements were at one time permitted in more
+				// places, and that is why this check (and some other related
+				// logic for processing USE/HIDE blocks) is present.
+				errors.addMessage(
+					ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					treeNode.getLocation(),
+					"Labeled ASSUME/PROVE used where an expression is required."
+				);
 			}
 			return ln;
 
 		default:
-			errors.addError(treeNode.getLocation(), "Unsupported expression type `" + treeNode.getImage() + "'.");
+			// If new syntax constructs are added to the language but not yet
+			// implemented by the semantic checker, this will be triggered.
+			errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				treeNode.getLocation(),
+				"Unsupported expression type `%s'.",
+				treeNode.getImage()
+			);
 			return null;
 
 		} // end switch
@@ -3297,8 +3558,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		}
 		;
 		if ((goal.getBody() == null) || (goal.getBody().getKind() != AssumeProveKind)) {
-			errors.addAbort(stn.getLocation(),
-					"Internal error: Expecting label to be in AssumeProveNode, " + "but it's not.");
+			throw errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				stn.getLocation(),
+				"Internal error: Expecting label to be in AssumeProveNode, but it's not."
+			);
 		}
 		;
 		AssumeProveNode ap = (AssumeProveNode) goal.getBody();
@@ -3367,11 +3631,19 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		if (children[0].getImage().equals("[]ASSUME")) {
 			isBoxAssumeProve = true;
 			if (!proveString.equals("[]PROVE")) {
-				errors.addError(children[0].getLocation(), "[]ASSUME matched by PROVE instead of []PROVE");
+				errors.addMessage(
+					ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+					children[0].getLocation(),
+					"[]ASSUME matched by PROVE instead of []PROVE"
+				);
 			}
 		} else {
 			if (!proveString.equals("PROVE")) {
-				errors.addError(children[0].getLocation(), "ASSUME matched by []PROVE instead of PROVE");
+				errors.addMessage(
+					ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+					children[0].getLocation(),
+					"ASSUME matched by []PROVE instead of PROVE"
+				);
 			}
 		}
 		apn.setIsBoxAssumeProve(isBoxAssumeProve);
@@ -3389,7 +3661,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * The context is pushed by the top-level caller of * generateAssumeProve, which
 			 * is processTheorem. *
 			 ******************************************************************/
-			symbolTable.pushContext(new Context(moduleTable, errors));
+			symbolTable.pushContext(new Context(moduleTable));
 			/******************************************************************
 			 * I don't understand exactly what's going on here, but this * seems to be the
 			 * magic incantation for starting a new context * into which declarations among
@@ -3400,7 +3672,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		if (isBoxAssumeProve) {
 			if (symbolTable.resolveSymbol(S_InAssume) != null) {
-				errors.addError(children[0].getLocation(),
+				errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+						children[0].getLocation(),
 						"[]ASSUME used within the scope of an ordinary ASSUME's assumptions");
 			}
 		} else {
@@ -3534,7 +3807,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		TreeNode[] syntaxTreeNode = children[2].heirs();
 		OpApplNode result;
 
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 
 		if (syntaxTreeNode == null || syntaxTreeNode.length == 0) {
 			// unbounded case
@@ -3608,7 +3881,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		ExprNode[] ea = new ExprNode[length];
 
 		// then process parameters
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 		processQuantBoundArgs(children, 1, odna, bt, ea, cm);
 
 		// process expression
@@ -3625,7 +3898,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// then return new node.
 		// which variety? look under first child.
-		boolean isExists = children[0].getUS().equals(S_e) || children[0].getUS().equals(S_ex);
+		boolean isExists = children[0].isKind(TLAplusParserConstants.EXISTS);
 		if (isExists) {
 			return new OpApplNode(OP_be, null, semanticNode, odna, bt, ea, treeNode, cm);
 		} else {
@@ -3636,39 +3909,40 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	private final ExprNode processUnboundQuant(TreeNode treeNode, TreeNode[] children, ModuleNode cm)
 			throws AbortException {
 		// which variety? look under first child.
-		UniqueString us = children[0].getUS();
+		int kind = children[0].getKind();
 		UniqueString r_us;
-		int level;
-
-		if (us.equals(S_e)) {
-			r_us = OP_ue;
-			level = 0;
-		} // \E
-		else if (us.equals(S_ex)) {
-			r_us = OP_ue;
-			level = 0;
-		} // \exists
-		else if (us.equals(S_f)) {
-			r_us = OP_uf;
-			level = 0;
-		} // \A
-		else if (us.equals(S_fx)) {
-			r_us = OP_uf;
-			level = 0;
-		} // \always
-		else if (us.equals(S_te)) {
-			r_us = OP_te;
-			level = 1;
-		} // \EE
-		else {
-			r_us = OP_tf;
-			level = 1;
-		} // \AA
+		switch (kind) {
+			case TLAplusParserConstants.EXISTS: {
+				r_us = OP_ue;
+				break;
+			}
+			case TLAplusParserConstants.FORALL: {
+				r_us = OP_uf;
+				break;
+			}
+			case TLAplusParserConstants.T_EXISTS: {
+				r_us = OP_te;
+				break;
+			}
+			case TLAplusParserConstants.T_FORALL: {
+				r_us = OP_tf;
+				break;
+			}
+			default: {
+				throw new IllegalArgumentException(
+					String.format(
+						"Unknown unbound quantifier kind %d: %s",
+						kind,
+						children[0].getImage()
+					)
+				);
+			}
+		}
 
 		// Process all identifiers bound by thus quantifier
 		int length = (children.length - 2) / 2;
 		FormalParamNode odn[] = new FormalParamNode[length];
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 
 		for (int lvi = 0; lvi < length; lvi++) {
 			odn[lvi] = new FormalParamNode(children[2 * lvi + 1].getUS(), 0, children[2 * lvi + 1], symbolTable, cm);
@@ -3717,7 +3991,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		exprs[0] = generateExpression(children[3], cm);
 
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 
 		if (children[1].isKind(N_IdentifierTuple)) {
 			TreeNode[] ss = children[1].heirs();
@@ -3752,7 +4026,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		boolean[] tuples = new boolean[length];
 		ExprNode[] exprs = new ExprNode[length];
 
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 		processQuantBoundArgs(children, 3, odna, tuples, exprs, cm);
 
 		pushFormalParams(flattenParams(odna));
@@ -3776,7 +4050,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		boolean[] tuples = new boolean[length];
 		ExprNode[] exprs = new ExprNode[length];
 
-		symbolTable.pushContext(new Context(moduleTable, errors));
+		symbolTable.pushContext(new Context(moduleTable));
 		processQuantBoundArgs(children, 1, odna, tuples, exprs, cm);
 
 		pushFormalParams(flattenParams(odna));
@@ -3822,7 +4096,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			labels[lvi] = ((StringNode) sops[0]).getRep();
 			for (int cmpIndex = 0; cmpIndex < lvi; cmpIndex++) {
 				if (labels[lvi].compareTo(labels[cmpIndex]) == 0) {
-					errors.addError(syntaxTreeNode[0].getLocation(), "Non-unique fields in constructor.");
+					errors.addMessage(
+						ErrorCode.RECORD_CONSTRUCTOR_FIELD_REDEFINITION,
+						syntaxTreeNode[0].getLocation(),
+						"Non-unique fields in constructor."
+					);
 				}
 			}
 
@@ -3835,19 +4113,34 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		}
 		// Create the top-level OpApplNode, for either the SetOfRecords op
 		// or the RcdConstructor op.
-		return new OpApplNode(operator, fieldPairs, treeNode, cm);
+		return cm.addRecord(new OpApplNode(operator, fieldPairs, treeNode, cm));
 	}
 
 	private final ExprNode processAction(TreeNode treeNode, TreeNode children[], ModuleNode cm) throws AbortException {
-		UniqueString match = children[0].getUS();
-		if (match.equals(S_a))
-			match = OP_aa;
-		else if (match.equals(S_brack))
-			match = OP_sa;
-		else if (match.equals(S_sf))
-			match = OP_sf;
-		else if (match.equals(S_wf))
-			match = OP_wf;
+		UniqueString match;
+		switch (children[0].getKind()) {
+			case TLAplusParserConstants.LAB: { // <<expr>>_vars
+				match = OP_aa;
+				break;
+			} case TLAplusParserConstants.LSB: { // [expr]_vars
+				match = OP_sa;
+				break;
+			} case TLAplusParserConstants.SF: { // SF_vars(expr)
+				match = OP_sf;
+				break;
+			} case TLAplusParserConstants.WF: { // WF_vars(expr)
+				match = OP_wf;
+				break;
+			} default: {
+				throw new IllegalArgumentException(
+					String.format(
+						"Unknown action formula kind %d: %s",
+						children[0].getKind(),
+						children[0].getImage()
+					)
+				);
+			}
+		}
 
 		ExprNode ops[] = new ExprNode[2];
 		ops[0] = generateExpression(children[1], cm);
@@ -3890,7 +4183,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				// the heirs of an ExceptComponent
 				TreeNode subSyntaxTreeNode[] = syntaxTreeNode[1 + excCompIx].heirs();
 
-				if (subSyntaxTreeNode[0].getUS().equals(S_brack)) {
+				if (subSyntaxTreeNode[0].isKind(TLAplusParserConstants.LSB)) {
 					// The first heir is "[" , indicates one or more fcn args;
 					// add expressions as function args
 					if (subSyntaxTreeNode.length > 3) {
@@ -3931,16 +4224,16 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			// Push the except node and the except spec node on stacks so
 			// that the RHS of the ExceptSpec, which might contain an @, can
 			// be evaluated in their "context".
-			excSpecStack.push(excSpecNode);
-			excStack.push(excNode);
+			excSpecStack.addFirst(excSpecNode);
+			excStack.addFirst(excNode);
 
 			// Generate the expression constituting the RHS of the
 			// ExceptionSpec allow @ in the context of this expression.
 			sops[1] = generateExpression(syntaxTreeNode[syntaxTreeNode.length - 1], cm);
 
 			// Pop them back off
-			excSpecStack.pop();
-			excStack.pop();
+			excSpecStack.removeFirst();
+			excStack.removeFirst();
 
 			// Store excSpecNode as another operand of $Except
 			operands[excSpecIx + 1] = excSpecNode;
@@ -3969,21 +4262,39 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// arity that mainOp expects of argument number <argPosition>
 
 		if (mainOp == null) {
-			errors.addError(mainSTN.getLocation(), "Unable to generate expression or operator argument; "
-					+ "this is probably because of previously reported errors.");
+			errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				mainSTN.getLocation(),
+				"Unable to generate expression or operator argument; "
+				+ "this is probably because of previously reported errors."
+			);
 			return nullOAN;
 		}
 
 		// Are we sure the "operator" is not a ModuleNode?
 		if (mainOp instanceof ModuleNode) {
-			errors.addError(mainSTN.getLocation(), "Module name '" + mainOp.getName() + "' used as operator.");
+			// Attempting to pass in a module node as an operator application
+			// would have already been caught by an "incomplete name" error.
+			errors.addMessage(
+				ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+				mainSTN.getLocation(),
+				"Module name '%s' used as operator.",
+				mainOp.getName()
+			);
 			return nullOAN;
 		}
 
 		// Are there too many arguments to mainOp?
 		if (argPosition + 1 > mainOp.getArity()) {
-			errors.addError(mainSTN.getLocation(), "Too many arguments for operator '" + mainOp.getName()
-					+ "'.  There should be only " + mainOp.getArity() + ".");
+			// One of many duplicate arity-matching checks that would have
+			// been caught long before this point.
+			errors.addMessage(
+				ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+				mainSTN.getLocation(),
+				"Too many arguments for operator '%s'.  There should be only %s.",
+				mainOp.getName(),
+				mainOp.getArity()
+			);
 
 			return nullOAN;
 		}
@@ -4044,10 +4355,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			if (!(argRoot.getImage().equals("N_GeneralId") || argRoot.getImage().equals("N_GenInfixOp")
 					|| argRoot.getImage().equals("N_GenNonExpPrefixOp") || argRoot.getImage().equals("N_GenPostfixOp")
 					|| argRoot.getImage().equals("N_GenPrefixOp") || argRoot.getImage().equals("N_Lambda"))) {
-				errors.addError(argRoot.getLocation(),
-						"An expression appears as argument number " + (argPosition + 1)
-								+ " (counting from 1) to operator '" + mainOp.getName()
-								+ "', in a position an operator is required.");
+				errors.addMessage(ErrorCode.HIGHER_ORDER_OPERATOR_REQUIRED_BUT_EXPRESSION_GIVEN,
+						argRoot.getLocation(),
+						"An expression appears as argument number %s (counting from 1) to operator '%s', in a "
+							+ "position an operator is required.",
+						(argPosition + 1),
+						mainOp.getName());
 				return nullOAN;
 			} // end if
 
@@ -4060,10 +4373,14 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					return new OpArgNode(argOp, argRoot, mn);
 				} // if
 				else {
-					errors.addError(mainSTN.getLocation(),
-							"Lambda expression with arity " + argOp.getArity() + " used as argument "
-									+ (argPosition + 1) + " of operator `" + mainOp.getName()
-									+ "', \nbut an operator of arity " + arityExpected + " is required.");
+					errors.addMessage(ErrorCode.LAMBDA_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
+							mainSTN.getLocation(),
+							"Lambda expression with arity %s used as argument %s of operator `%s', \n"
+								+ "but an operator of arity %s is required.",
+							argOp.getArity(),
+							(argPosition + 1),
+							mainOp.getName(),
+							arityExpected);
 					return nullOpArg;
 				} // else
 			} // if (argRoot.kind == N_Lambda)
@@ -4099,20 +4416,31 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (arityExpected == argArity && genID.getArgs().length == 0) {
 					return new OpArgNode(genID.getFullyQualifiedOp(), argRoot, mn);
 				} else if (genID.getArgs().length > 0) {
-					// expression (with or without correct number of args) being
-					// used where operator should be
-					errors.addError(mainSTN.getLocation(),
-							"Expression used in argument position " + (argPosition + 1)
-									+ " (counting from 1) of operator `" + mainOp.getName()
-									+ "', whereas an operator of arity " + arityExpected + " is required.");
+					// This error would already have been caught in other
+					// arity-checking code.
+					errors.addMessage(
+							ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+							mainSTN.getLocation(),
+							"Expression used in argument position %s (counting from 1) of operator `%s', whereas an "
+								+ "operator of arity %s is required.",
+							(argPosition + 1),
+							mainOp.getName(),
+							arityExpected);
 					return nullOpArg;
 				} else {
-					// operator of the wrong arity is being passed as argument
-					errors.addError(mainSTN.getLocation(),
-							"Operator with incorrect arity passed as argument. " + "\nOperator '" + argOp.getName()
-									+ "' of arity " + argArity + " is argument number " + (argPosition + 1)
-									+ " (counting from 1) to operator `" + mainOp + "', \nbut an operator of arity "
-									+ arityExpected + " was expected.");
+					// This error would already have been caught in other
+					// arity-checking code.
+					errors.addMessage(
+							ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+							mainSTN.getLocation(),
+							"Operator with incorrect arity passed as argument. \n"
+								+ "Operator '%s' of arity %s is argument number %s (counting from 1) to operator `%s', \n"
+								+ "but an operator of arity %s was expected.",
+							argOp.getName(),
+							argArity,
+							(argPosition + 1),
+							mainOp,
+							arityExpected);
 					return nullOpArg;
 				}
 			} // else of non-Lambda expression case
@@ -4230,7 +4558,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * children.length = 3 + arity + arity-1 * so arity = (children.length - 2) / 2.
 		 * *
 		 *********************************************************************/
-		Context ctxt = new Context(moduleTable, errors);
+		Context ctxt = new Context(moduleTable);
 		symbolTable.pushContext(ctxt);
 		/*********************************************************************
 		 * The context ctxt will hold the parameters of the lambda * expression, which
@@ -4366,12 +4694,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// Concatenate the list of args in the GenID object to the
 		// primary arg list just created
-		Vector genIDArgList = genID.getArgsVector();
+		final Vector<ExprOrOpArgNode> genIDArgList = genID.getArgsVector();
 		ExprOrOpArgNode[] finalArgList = new ExprOrOpArgNode[genIDArgList.size() + iarg];
 
 		// Copy the args from the prefix
 		for (int i = 0; i < genIDArgList.size(); i++) {
-			finalArgList[i] = (ExprOrOpArgNode) (genIDArgList.elementAt(i));
+			finalArgList[i] = genIDArgList.elementAt(i);
 		}
 		// Copy the primary args
 		for (int i = 0, j = genIDArgList.size(); i < iarg; i++, j++) {
@@ -4380,7 +4708,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// return an OpApplNode constructed from the fully-qualified
 		// operator and the final arg list
-		return new OpApplNode(genID.getFullyQualifiedOp(), finalArgList, syntaxTreeNode, cm);
+		return new OpApplNode(genID.getFullyQualifiedOp(), finalArgList, syntaxTreeNode, cm, errors);
 	} // end generateOpAppl()
 
 	/**
@@ -4390,13 +4718,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	/*************************************************************************
 	 * Note: the returned value does not seem to be used. *
 	 *************************************************************************/
-	private final OpDefNode processModuleDefinition(TreeNode treeNode, Vector defs,
+	private final OpDefNode processModuleDefinition(TreeNode treeNode, final Vector<SemanticNode> defs,
 			/*******************************************************
 			 * This is non-null when called from inside a LET, in * which case the OpDef
 			 * node is appended to defs. If * null, the OpDef node is appended to the *
 			 * module-level lists of such nodes. *
 			 *******************************************************/
-			Vector insts,
+			final Vector<InstanceNode> insts,
 			/*******************************************************
 			 * If non-null, then a vector of InstanceNode objects * to which the current
 			 * instance node is to be * appended. If null, cm.appendInstance is called to *
@@ -4429,7 +4757,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			args = new FormalParamNode[children.length / 2 - 1];
 
 			// Push a new context in current module's SymbolTable
-			parmCtxt = new Context(moduleTable, errors);
+			parmCtxt = new Context(moduleTable);
 			symbolTable.pushContext(parmCtxt);
 
 			// For each formal parameter declared for the op being defined
@@ -4451,8 +4779,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					id = child.heirs()[1].getUS();
 					count = 1;
 				} else {
-					errors.addAbort(treeNode.getLocation(),
-							"Internal error: Error in formal params part of parse tree.", true);
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						treeNode.getLocation(),
+						"Internal error: Error in formal params part of parse tree."
+					);
 				}
 
 				// If there was no error
@@ -4474,14 +4805,18 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		ModuleNode instanceeModule = symbolTable.resolveModule(children[1].getUS());
 
 		if (instanceeCtxt == null) {
-			errors.addError(children[1].getLocation(),
-					"Module " + children[1].getImage() + " does not have a context.");
+			errors.addMessage(ErrorCode.INTERNAL_ERROR,
+					children[1].getLocation(),
+					"Module %s does not have a context.",
+					children[1].getImage());
 			return nullODN;
 		}
 
 		if (instanceeModule == null) {
-			errors.addError(children[1].getLocation(),
-					"Module name " + children[1].getImage() + " is not known" + " in current context.");
+			errors.addMessage(ErrorCode.INTERNAL_ERROR,
+					children[1].getLocation(),
+					"Module name %s is not known in current context.",
+					children[1].getImage());
 			return nullODN;
 		}
 
@@ -4507,13 +4842,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		/***********************************************************************
 		 * I have no idea why the module's getOpDefs method isn't used here. *
 		 ***********************************************************************/
-		Vector elts = instanceeCtxt.getByClass(OpDefNode.class);
+		final Vector<OpDefNode> elts = instanceeCtxt.getByClass(OpDefNode.class);
 
 		// For each definition in the instancee module, create a
 		// corresponding definition in the instancer module
 		for (int i = 0; i < elts.size(); i++) {
 			// Find the OpDefNode to be instantiated
-			OpDefNode odn = (OpDefNode) elts.elementAt(i);
+			OpDefNode odn = elts.elementAt(i);
 
 			/**********************************************************************
 			 * Ignore it if it is local or a builtin def. *
@@ -4537,8 +4872,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						// Create the "wrapping" SubstInNode as a clone of "subst"
 						// above, but with a body from the OpDefNode in the module
 						// being instantiated
-						SubstInNode substInNode = new SubstInNode(treeNode, substIn.getSubsts(), odn.getBody(), cm,
-								instanceeModule);
+						SubstInNode substInNode = new SubstInNode(treeNode, substIn, odn.getBody(), cm,
+								instanceeModule, errors);
 
 						// MAK 02/2021: Store the individual segments of the compound id to not rely on
 						// ad-hoc parsing later when a feature such as the debugger needs to know each
@@ -4592,13 +4927,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 **********************************************************************/
 		// Create a vector of all of the ThmOrAssumpDefNodes in the
 		// instancee module
-		Vector taelts = instanceeCtxt.getByClass(ThmOrAssumpDefNode.class);
+		final Vector<ThmOrAssumpDefNode> taelts = instanceeCtxt.getByClass(ThmOrAssumpDefNode.class);
 
 		// For each definition in the instancee module, create a
 		// corresponding definition in the instancer module
 		for (int i = 0; i < taelts.size(); i++) {
 			// Find the ThmOrAssumpDefNode to be instantiated
-			ThmOrAssumpDefNode taOdn = (ThmOrAssumpDefNode) taelts.elementAt(i);
+			ThmOrAssumpDefNode taOdn = taelts.elementAt(i);
 
 			/*********************************************************************
 			 * There are no builtin ThmOrAssumpDefNode objects. *
@@ -4625,8 +4960,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					// Create the "wrapping" SubstInNode as a clone of "subst"
 					// above, but with a body from the ThmOrAssumpDefNode in the module
 					// being instantiated
-					APSubstInNode substInNode = new APSubstInNode(treeNode, substIn.getSubsts(), taOdn.getBody(), cm,
-							instanceeModule);
+					APSubstInNode substInNode = new APSubstInNode(treeNode, substIn, taOdn.getBody(), cm,
+							instanceeModule, errors);
 
 					// Create the ThmOrAssumpDefNode for the new instance of this
 					// definition; because of the new operator name, cm is the
@@ -4690,7 +5025,24 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// doing this is to get the name in the symbol table so the name
 		// cannot be re-used later in this module for a user-defined
 		// operator.
-		return new OpDefNode(name, args, localness, cm, symbolTable, treeNode, null);
+		final OpDefNode moduleDef = new OpDefNode(name, args, localness, cm, symbolTable, treeNode, null);
+
+		// A module definition M == INSTANCE N defines the name M in addition to
+		// the definitions of the instancee N, which the loops above instantiate
+		// under their qualified names M!Op. Recording M among the definitions of
+		// a LET expression keeps them complete, and leaves them non-empty for an
+		// instancee that has nothing to instantiate, as in
+		//
+		//     LET M == INSTANCE N IN e
+		//
+		// where N defines no operators, or only LOCAL ones, which instantiation
+		// does not import (Github issue #1417). LetInNode expects definitions of
+		// kind ModuleInstanceKind and excludes them from level checking.
+		if (defs != null) {
+			defs.addElement(moduleDef);
+		}
+
+		return moduleDef;
 		/*********************************************************************
 		 * Note: the module's OpDefNode does not have recursive parameters * set. If the
 		 * module definition statement occurs in a recursive * section, then it is the
@@ -4715,10 +5067,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// illegal substitution target
 
 		if (targetSymbol == null || !(targetSymbol instanceof OpDeclNode)) {
-			errors.addError(substTarget.getLocation(), "Identifier '" + substTarget.getUS() + "' is not a legal"
-					+ " target of a substitution. \nA legal target must be a declared"
-					+ " CONSTANT or VARIABLE in the module being instantiated."
-					+ " \n(Also, check for warnings about multiple declarations of" + " this same identifier.)");
+			errors.addMessage(ErrorCode.INSTANCE_SUBSTITUTION_ILLEGAL_SYMBOL_REDEFINITION,
+					substTarget.getLocation(),
+					"Identifier '%s' is not a legal target of a substitution. \n"
+						+ "A legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. "
+						+ "\n"
+						+ "(Also, check for warnings about multiple declarations of this same identifier.)",
+					substTarget.getUS());
 			return nullOAN;
 		}
 
@@ -4734,15 +5089,31 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			// if the target of the substitution has arity > 0,
 			// then and operator must be substituted for it
 			returnObject = generateOpArg(targetSymbol, substValue, mn);
-
-			// and it better have the same arity as the target
-			if (((OpArgNode) returnObject).getArity() != targetSymbol.getArity()) {
-				errors.addError(substValue.getLocation(), "An operator must be substituted for symbol '"
-						+ targetSymbol.getName() + "', and it must have arity " + targetSymbol.getArity() + ".");
-			}
 		}
+
+		checkSubstitutionForCorrectArity(targetSymbol, returnObject);
+
 		return returnObject;
 	} // end generateSubst()
+
+	/**
+	 * Ensure that in a substitution <code>targetSymbol <- substValue</code>, the substituted value has
+	 * the same arity as the target symbol.  Adds to {@link #errors} if there is a mismatch.
+	 *
+	 * @param targetSymbol the symbol being substituted
+	 * @param substValue the substitution
+	 */
+	private void checkSubstitutionForCorrectArity(SymbolNode targetSymbol, ExprOrOpArgNode substValue) {
+		int expectedArity = targetSymbol.getArity();
+		int actualArity = substValue instanceof OpArgNode ? ((OpArgNode) substValue).getArity() : 0;
+		if (actualArity != expectedArity) {
+			errors.addMessage(ErrorCode.INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY,
+					substValue.getLocation(),
+					"An operator must be substituted for symbol '%s', and it must have arity %s.",
+					targetSymbol.getName(),
+					expectedArity);
+		}
+	}
 
 	/**
 	 * Return an OpArgNode constructed from a GeneralId tree to be used in the RHS
@@ -4770,9 +5141,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				 ************************************************************/
 
 				opArgSyntaxNode.isKind(N_GenPostfixOp))) {
-			errors.addError(opArgSyntaxNode.getLocation(),
-					"Arity " + targetSymbol.getArity() + " operator (not an expression) is expected"
-							+ " \nto substitute for CONSTANT '" + targetSymbol.getName() + "'.");
+			// Another duplicate arity check.
+			errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					opArgSyntaxNode.getLocation(),
+					"Arity %s operator (not an expression) is expected \nto substitute for CONSTANT '%s'.",
+					targetSymbol.getArity(),
+					targetSymbol.getName());
 			return nullOpArg;
 		}
 
@@ -4786,7 +5160,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * argument. *
 			 *********************************************************************/
 			if (targetSymbol.getArity() <= 0) {
-				errors.addAbort(opArgSyntaxNode.getLocation(), "Internal error: expected to find arity > 0.", true);
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					opArgSyntaxNode.getLocation(),
+					"Internal error: expected to find arity > 0."
+				);
 			}
 			;
 
@@ -4805,8 +5183,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (errors.getNumErrors() > 0) {
 					return nullOpArg;
 				}
-				errors.addAbort(opArgSyntaxNode.getLocation(),
-						"Internal error: " + "Expected an operator argument but " + "found something else.");
+				throw errors.addMessage(
+					ErrorCode.INTERNAL_ERROR,
+					opArgSyntaxNode.getLocation(),
+					"Internal error: Expected an operator argument but found something else."
+				);
 			}
 			;
 			return (OpArgNode) ln;
@@ -4827,10 +5208,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			// Create an OpArgNode from it.
 			return new OpArgNode(genID.getFullyQualifiedOp(), opArgSyntaxNode, mn);
 		} else if (genID.getArgs().length > 0) {
-			// Expression being used where Operator is required
-			errors.addError(opArgSyntaxNode.getLocation(),
-					"Arity " + targetSymbol.getArity() + " operator (not an expression) is expected"
-							+ " to substitute for CONSTANT '" + targetSymbol.getName() + "'.");
+			// Another duplicate arity check
+			errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+					opArgSyntaxNode.getLocation(),
+					"Arity %s operator (not an expression) is expected to substitute for CONSTANT '%s'.",
+					targetSymbol.getArity(),
+					targetSymbol.getName());
 			return nullOpArg;
 		} else {
 			return nullOpArg;
@@ -4857,8 +5240,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// Create a vector of all declarations of CONSTANTS and VARIABLES
 		// in the context of the module being instantiated (instancee).
 		// These are all the symbols that must have substitutions defined
-		// for them in the instantiation, either explictly or implicitly.
-		Vector decls = instanceeCtxt.getByClass(OpDeclNode.class);
+		// for them in the instantiation, either explicitly or implicitly.
+		final Vector<OpDeclNode> decls = instanceeCtxt.getByClass(OpDeclNode.class);
 
 		// Create a SubstInNode to be used as a template for the SubstInNodes
 		// in the body of every newly instantiated OpDef in the module.
@@ -4869,7 +5252,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// must be passed to this constructor because with a default substitution
 		// LHS<-RHS the LHS is resolved in the instanceeCtxt, (done
 		// in the previous line) and the RHS is resolved in the instancerST.
-		SubstInNode substIn = new SubstInNode(treeNode, instancerST, decls, mn, instanceeModule);
+		SubstInNode substIn = new SubstInNode(treeNode, instancerST, decls, mn, instanceeModule, errors);
 
 		// For each explicit substitution in the syntax tree, overwrite or add
 		// the corresponding default entry in SubstInNode just created
@@ -4887,12 +5270,20 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 			// Overwrite an implicit substitution if there is one, or add a new one,
 			// checking for duplicate substitutions for the same symbol
-			substIn.addExplicitSubstitute(instanceeCtxt, sc[0].getUS(), sc[2], substRHS);
+			substIn.addExplicitSubstitute(instanceeCtxt, sc[0].getUS(), sc[2], substRHS, errors);
+		}
+
+		// Check that all remaining implicit substitutions have the correct arity.  The
+		// calls to `generateSubst` above have already checked the explicit substitutions.
+		for (Subst subst : substIn.getSubsts()) {
+			if (subst.isImplicit()) {
+				checkSubstitutionForCorrectArity(subst.getOp(), subst.getExpr());
+			}
 		}
 
 		// Check if substitution is complete, i.e. that all constants and vars
 		// have been substituted for.
-		substIn.matchAll(decls);
+		substIn.matchAll(decls, errors);
 		return substIn;
 	} // end processSubst
 
@@ -4962,8 +5353,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		// and as a declaration.
 		Context instanceeCtxt = this.getContext(moduleId);
 		if (instanceeCtxt == null) {
-			errors.addAbort(children[1].getLocation(),
-					"Internal error: No context available for module `" + moduleId.toString() + "'.", true);
+			throw errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				children[1].getLocation(),
+				"Internal error: No context available for module `%s'.",
+				moduleId.toString()
+			);
 		}
 		;
 		// Try to find the ModuleNode for the module being instanced in
@@ -4978,7 +5373,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		}
 
 		if (instanceeModuleNode == null) {
-			errors.addAbort(children[1].getLocation(), "Could not find module " + moduleId.toString(), false);
+			throw errors.addMessage(
+				ErrorCode.INTERNAL_ERROR,
+				children[1].getLocation(),
+				"Could not find module %s",
+				moduleId.toString()
+			);
 		}
 
 		/*
@@ -4994,7 +5394,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// Create a vector of all of the OpDefNodes in the module being
 		// instantiated
-		Vector defs = instanceeCtxt.getByClass(OpDefNode.class);
+		final Vector<OpDefNode> defs = instanceeCtxt.getByClass(OpDefNode.class);
 
 		OpDefNode odn; // OpDefNode in module being instantiated (instancee)
 		OpDefNode newOdn; // Its counterpart current module (instancer)
@@ -5003,7 +5403,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// Duplicate the OpDef records from the module being INSTANCE'd
 		for (int i = 0; i < defs.size(); i++) {
-			odn = (OpDefNode) defs.elementAt(i);
+			odn = defs.elementAt(i);
 			// OpDefNode in module being instantiated (instancee)
 
 			// Do not instantiate built-in or local operators, or those
@@ -5061,8 +5461,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					// Create the "wrapping" SubstInNode as a clone of "subst" above,
 					// but with a body from the OpDefNode in the module being
 					// instantiated
-					substInTemplate = new SubstInNode(treeNode, subst.getSubsts(), odn.getBody(), cm,
-							instanceeModuleNode);
+					substInTemplate = new SubstInNode(treeNode, subst, odn.getBody(), cm,
+							instanceeModuleNode, errors);
 					newOdn = new OpDefNode(odn.getName(), UserDefinedOpKind, odn.getParams(), localness,
 							substInTemplate, cm, symbolTable, treeNode, true, odn.getSource());
 					newOdn.setLabels(odn.getLabelsHT());
@@ -5100,7 +5500,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * code for doing this was copied and modified without * thinking from the code
 		 * above for OpDefNode objects *
 		 **********************************************************************/
-		Vector tadefs = instanceeCtxt.getByClass(ThmOrAssumpDefNode.class);
+		final Vector<ThmOrAssumpDefNode> tadefs = instanceeCtxt.getByClass(ThmOrAssumpDefNode.class);
 
 		ThmOrAssumpDefNode tadn;
 		// ThmOrAssumpDefNode in module being instantiated (instancee)
@@ -5111,7 +5511,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 		// Duplicate the OpDef records from the module being INSTANCE'd
 		for (int i = 0; i < tadefs.size(); i++) {
-			tadn = (ThmOrAssumpDefNode) tadefs.elementAt(i);
+			tadn = tadefs.elementAt(i);
 			// ThmOrAssumpDefNode in module being instantiated (instancee)
 
 			// Following statement added by LL on 30 Oct 2012 to handle locally
@@ -5156,8 +5556,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					// Create the "wrapping" SubstInNode as a clone of "subst" above,
 					// but with a body from the ThmOrAssumpDefNode in the module being
 					// instantiated
-					tasubstInTemplate = new APSubstInNode(treeNode, subst.getSubsts(), tadn.getBody(), cm,
-							instanceeModuleNode);
+					tasubstInTemplate = new APSubstInNode(treeNode, subst, tadn.getBody(), cm,
+							instanceeModuleNode, errors);
 					newTadn = new ThmOrAssumpDefNode(tadn.getName(), tadn.isTheorem(), tasubstInTemplate, cm,
 							symbolTable, treeNode, tadn.getParams(), instanceeModuleNode, tadn.getSource());
 					// Following if/else added by LL on 30 Oct 2012 to handle locally
@@ -5253,7 +5653,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * clause to be visible in the proof. Therefore, we do the * context push for
 			 * the top-level AssumeProveNode here instead of * in generateAssumeProve. *
 			 *******************************************************************/
-			symbolTable.pushContext(new Context(moduleTable, errors));
+			symbolTable.pushContext(new Context(moduleTable));
 			body = generateAssumeProve(stn.heirs()[bodyIndex], cm);
 			currentGoal = null;
 		} else { /****************************************************************
@@ -5370,7 +5770,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		}
 		;
 
-		Context pfCtxt = new Context(moduleTable, errors);
+		Context pfCtxt = new Context(moduleTable);
 		symbolTable.pushContext(pfCtxt);
 		/*********************************************************************
 		 * Create a new sub-Context for the proof. *
@@ -5383,7 +5783,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		}
 		;
 		LevelNode[] steps = new LevelNode[heirs.length - offset];
-		Vector iVec = new Vector();
+		final Vector<InstanceNode> iVec = new Vector<>();
 		/*********************************************************************
 		 * A vector to hold the InstanceNodes generated by steps of the form * Id ==
 		 * INSTANCE ... so they can be level checked. *
@@ -5477,7 +5877,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				String oimage = STN.originalImage.toString();
 				if ((!oimage.equals(STN.image.toString()))
 						&& ((oimage.charAt(1) == '*') || (oimage.charAt(1) == '+'))) {
-					errors.addError(stepNumSTN.getLocation(), "<*> and <+> cannot be used for a named step.");
+					errors.addMessage(
+						ErrorCode.PROOF_STEP_WITH_IMPLICIT_LEVEL_CANNOT_HAVE_NAME,
+						stepNumSTN.getLocation(),
+						"<*> and <+> cannot be used for a named step."
+					);
 				}
 			}
 
@@ -5552,7 +5956,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				for (int j = defOffSet; j < defSTNs.length; j++) {
 					TreeNode defSTN = defSTNs[j];
 					;
-					Vector vec = new Vector();
+					final Vector<SemanticNode> vec = new Vector<>();
 					switch (defSTN.getKind()) {
 					/***************************************************************
 					 * Need to check if it's an operator, function, or module * definition. *
@@ -5568,11 +5972,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * processModuleDefinition would add these definitions to to * the module's list
 						 * of top-level definitions.) *
 						 *************************************************************/
-						Vector defsVec = new Vector();
+						final Vector<SemanticNode> defsVec = new Vector<>();
 						vec.addElement(processModuleDefinition(defSTN, defsVec, iVec, cm));
 						break;
 					case N_OperatorDefinition:
-						processOperator(defSTN, vec, cm);
+					  cm.appendDef(processOperator(defSTN, vec, cm));
+						
 						/*************************************************************
 						 * processOperator creates an OpDefNode, puts an entry for * it in symbolTable,
 						 * and adds the OpDefNode to vec. *
@@ -5580,7 +5985,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						break;
 					}
 					; // switch (def.getKind())
-					defs[j - defOffSet] = (OpDefNode) vec.elementAt(0);
+					defs[j - defOffSet] = (OpDefNode)vec.elementAt(0);
 				}
 				; // for j
 				pfNumNode = new DefStepNode(stepBodySTN, stepNum, defs);
@@ -5597,10 +6002,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				uohn.setStepName(stepNum); // Added 6 June 2010 by LL.
 
 				if (uohn.facts.length + uohn.defs.length == 0) {
-					errors.addError(stepBodySTN.getLocation(), "Empty USE or HIDE statement.");
+					// Should be enforced at syntax level
+					errors.addMessage(ErrorCode.INTERNAL_ERROR, stepBodySTN.getLocation(), "Empty USE or HIDE statement.");
 				}
 				;
-				uohn.factCheck();
+				uohn.factCheck(errors);
 				// Added 4 Mar 2009.
 				pfNumNode = uohn;
 				steps[i - offset] = pfNumNode;
@@ -5651,7 +6057,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * proof for * an ordinary ASSUME/PROVE, and only after the statement's * proof
 						 * for a SUFFICES ASSUME/PROVE. *
 						 ************************************************************/
-						symbolTable.pushContext(new Context(moduleTable, errors));
+						symbolTable.pushContext(new Context(moduleTable));
 
 						currentGoal = tadn;
 						/**********************************************************
@@ -5726,8 +6132,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 								SymbolNode opn = symbolTable
 										.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
 								if (opn == null) {
-									errors.addError(curExpr.getLocation(), "Couldn't resolve infix operator symbol `"
-											+ genID.getCompoundIDUS() + "'.");
+									// An unknown infix operator would have been caught at syntax level
+									errors.addMessage(
+										ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+										curExpr.getLocation(),
+										"Couldn't resolve infix operator symbol `%s'.",
+										genID.getCompoundIDUS()
+									);
 									return null;
 								}
 								;
@@ -5738,7 +6149,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 								ExprNode[] nopArgs = new ExprNode[1];
 								nopArgs[0] = prevRHS;
 								sns[0] = new OpApplNode(OP_nop, nopArgs, curLHS, cm);
-								body = new OpApplNode(opn, sns, curExpr, cm);
+								body = new OpApplNode(opn, sns, curExpr, cm, errors);
 							} // if ( prevIsInfix ...)
 							else { // this is not an @-step
 								body = generateExpression(curExpr, cm);
@@ -5789,7 +6200,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * Push a new context onto the symbolTable stack to get the * declarations of
 						 * the PICK symbols. *
 						 ************************************************************/
-						symbolTable.pushContext(new Context(moduleTable, errors));
+						symbolTable.pushContext(new Context(moduleTable));
 					}
 					;
 
@@ -5929,9 +6340,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					break;
 
 				default:
-					errors.addAbort(stn.getLocation(),
-							"Internal error: Unexpected SyntaxTreeNode kind: " + heirs[i].getKind());
-					break;
+					throw errors.addMessage(
+						ErrorCode.INTERNAL_ERROR,
+						stn.getLocation(),
+						"Internal error: Unexpected SyntaxTreeNode kind: %s",
+						heirs[i].getKind()
+					);
 				}
 				; // switch
 
@@ -6024,7 +6438,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		; // for i
 		InstanceNode[] insts = new InstanceNode[iVec.size()];
 		for (int i = 0; i < insts.length; i++) {
-			insts[i] = (InstanceNode) iVec.elementAt(i);
+			insts[i] = iVec.elementAt(i);
 		}
 		;
 
@@ -6051,312 +6465,6 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * Pop the sub-Context. *
 		 *********************************************************************/
 	} // generateProof
-
-	/***************************************************************************
-	 * The following method is not used and I have no idea why it's still * here. *
-	 ***************************************************************************/
-	private final LevelNode generateNumerableStep(TreeNode stn,
-//          TreeNode stmt, 
-//          UniqueString stepNum,
-//          TreeNode proof, 
-			ModuleNode cm) throws AbortException {
-		/***********************************************************************
-		 * Used to generate the step for a NumerableStep or QEDStep token. * Returns a
-		 * TheoremNode or ThmOrAssumpDefNode. * * The parsing into the syntactic tree
-		 * makes it hard to rationalize * processing of an N_NumerableStep node because
-		 * there are two * different ways such a step can be parsed * * 1. [step number]
-		 * (sequence of tokens of the statement) [proof] * 2. [step number]
-		 * (NonExprBody) [proof] * * where, in case 2, the NonExprBody node contains all
-		 * the tokens of * the statement except the optional step number. Here are the *
-		 * classes into which the different kinds of NumerableStep nodes fall. * * 1.
-		 * CASE, (step number) expression. * * 2. WITNESS, TAKE, PICK, HAVE,
-		 * ASSUME/PROVE, SUFFICES, * and PROVE expression *
-		 ***********************************************************************/
-		errors.addAbort(stn.getLocation(), "Uses generateNumerable_Step");
-		UniqueString stepNum = null;
-		TreeNode[] heirs = stn.heirs();
-		int nextTok = 0;
-		ThmOrAssumpDefNode tadn = null;
-		boolean isSuffices = false;
-		boolean isAssumeProve = false;
-		/*********************************************************************
-		 * Set true if this is an ASSUME/PROVE step, in which case some * messing with
-		 * the symbol table is necessary so that symbols * declared in the ASSUME are
-		 * visible in the proof of this step. * They should be visible in the rest of
-		 * the proof iff this is a * SUFFICES ASSUME... step. *
-		 *********************************************************************/
-		Context assumeContext = null;
-		/*********************************************************************
-		 * For use with an ASSUME/PROVE. *
-		 *********************************************************************/
-		LevelNode body = null;
-		/*********************************************************************
-		 * This will be set to the body of the TheoremNode or * ThmOrAssumpDefNode. *
-		 *********************************************************************/
-
-		/***********************************************************************
-		 * We now save the values of heirs and nextTok. If the tokens of the * statement
-		 * are inside a NonExprBody node, we set heirs to the * children of that node,
-		 * nextTok to 0, and hasNonExprBody true. * After processing the statement, we
-		 * will reset heirs and set nextTok * to the its saved value plus 1. *
-		 ***********************************************************************/
-		TreeNode[] savedHeirs = heirs;
-		int savedNextTok = nextTok;
-		boolean hasNonExprBody = false;
-		if (heirs[nextTok].getKind() == N_NonExprBody) {
-			heirs = heirs[nextTok].heirs();
-			nextTok = 0;
-			hasNonExprBody = true;
-		}
-		;
-
-		/***********************************************************************
-		 * If next token is "SUFFICES", then skip over it and set isSuffices * true.
-		 * With the current grammar, this is the case only for an * ordinary assertion
-		 * (a statement or ASSUME/PROVE). *
-		 ***********************************************************************/
-		if (heirs[nextTok].getKind() == TLAplusParserConstants.SUFFICES) {
-			nextTok++;
-			isSuffices = true;
-		}
-		;
-
-		/***********************************************************************
-		 * Skip over the next token if it's "PROVE". With current grammar, * this only
-		 * happens when nextTok = 0. *
-		 ***********************************************************************/
-		if (heirs[nextTok].getKind() == TLAplusParserConstants.PROVE) {
-			nextTok++;
-		}
-		;
-
-		/***********************************************************************
-		 * If body will be an OpApplNode with a dummy operator (like $Pick), * then set
-		 * op to the operator's name and move past the determining * token (like
-		 * "PICK"). Otherwise, the body will be an ordinary * assertion and op is left
-		 * null. *
-		 ***********************************************************************/
-		UniqueString op = null;
-		switch (heirs[nextTok].getKind()) {
-		case TLAplusParserConstants.QED:
-			body = new OpApplNode(OP_qed, new ExprNode[0], heirs[nextTok], cm);
-			nextTok++;
-			break;
-
-		case TLAplusParserConstants.CASE:
-		case TLAplusParserConstants.HAVE:
-			op = OP_have;
-			if (heirs[nextTok].getKind() == TLAplusParserConstants.CASE) {
-				op = OP_pfcase;
-			}
-			;
-			nextTok++;
-			ExprNode[] args = new ExprNode[1];
-			args[0] = generateExpression(heirs[nextTok], cm);
-			body = new OpApplNode(op, args, heirs[nextTok], cm);
-			nextTok++;
-			break;
-
-		case TLAplusParserConstants.TAKE:
-		case TLAplusParserConstants.PICK:
-			op = OP_take;
-			if (heirs[nextTok].getKind() == TLAplusParserConstants.PICK) {
-				op = OP_pick;
-			}
-			;
-			nextTok++;
-
-			if (heirs[nextTok].getKind() == N_QuantBound) {
-				int offset = nextTok;
-				/*****************************************************************
-				 * The introduced identifiers are bounded--e.g., * "TAKE id \in Set". *
-				 *****************************************************************/
-				/*****************************************************************
-				 * Set quants to the number of N_QuantBound nodes. *
-				 *****************************************************************/
-				int quants = 1;
-				nextTok++;
-				while ((nextTok < heirs.length) && (heirs[nextTok].getKind() == TLAplusParserConstants.COMMA)) {
-					quants++;
-					nextTok = nextTok + 2;
-				}
-				;
-				FormalParamNode[][] params = new FormalParamNode[quants][0];
-				boolean[] bt = new boolean[quants];
-				ExprNode[] paramBounds = new ExprNode[quants];
-				processQuantBoundArgs(heirs, offset, params, bt, paramBounds, cm);
-
-//          ExprNode[]          args ;
-				if (op == OP_pick) {
-					/****************************************************************
-					 * This is a PICK step; get the ": expr". *
-					 ****************************************************************/
-					nextTok++; // Skip over the ":"
-					args = new ExprNode[1];
-					args[0] = generateExpression(heirs[nextTok], cm);
-					nextTok++;
-				} else {
-					/****************************************************************
-					 * This is a TAKE step. *
-					 ****************************************************************/
-					args = new ExprNode[0];
-				}
-				;
-				body = new OpApplNode(op, null, args, params, bt, paramBounds, stn, cm);
-			} else {
-				/*****************************************************************
-				 * The introduced identifiers are unbounded--e.g., * "TAKE id1, id2". *
-				 *****************************************************************/
-				/*****************************************************************
-				 * Set ids to the number of introduced identifiers. *
-				 *****************************************************************/
-				int ids = 1;
-				while ((nextTok + 2 * ids - 1 < heirs.length)
-						&& (heirs[nextTok + 2 * ids - 1].getKind() == TLAplusParserConstants.COMMA)) {
-					ids++;
-				}
-				;
-
-				/*****************************************************************
-				 * Set params to the array of new FormalParamNodes for the * identifiers. The
-				 * identifiers are added to the current symbol * table. *
-				 *****************************************************************/
-				FormalParamNode[] params = new FormalParamNode[ids];
-				for (int i = 0; i < ids; i++) {
-					params[i] = new FormalParamNode(heirs[2 * i + nextTok].getUS(), 0, heirs[2 * i + nextTok],
-							symbolTable, cm);
-				}
-				;
-				/*****************************************************************
-				 * Skip over the identifier-list tokens. *
-				 *****************************************************************/
-				nextTok = nextTok + 2 * ids - 1;
-
-//          ExprNode[] args ;
-				if (op == OP_pick) {
-					/****************************************************************
-					 * This is a PICK step; get the ": expr". *
-					 ****************************************************************/
-					nextTok++; // Skip over the ":"
-					args = new ExprNode[1];
-					args[0] = generateExpression(heirs[nextTok], cm);
-					nextTok++;
-				} else {
-					/****************************************************************
-					 * This is a TAKE step. *
-					 ****************************************************************/
-					args = new ExprNode[0];
-				}
-				;
-				body = new OpApplNode(op, args, params, stn, cm);
-			}
-			;
-			break;
-
-		case TLAplusParserConstants.WITNESS:
-			nextTok++;
-
-			/*******************************************************************
-			 * Set ids to the number of expressions. *
-			 *******************************************************************/
-			int ids = 1;
-			while ((nextTok + 2 * ids - 1 < heirs.length)
-					&& (heirs[nextTok + 2 * ids - 1].getKind() == TLAplusParserConstants.COMMA)) {
-				ids++;
-			}
-			;
-			ExprNode[] exprs = new ExprNode[ids];
-			for (int i = 0; i < ids; i++) {
-				exprs[i] = generateExpression(heirs[2 * i + nextTok], cm);
-			}
-			;
-
-			body = new OpApplNode(OP_tup, exprs, stn, cm);
-			nextTok = nextTok + 2 * ids - 1;
-			break;
-
-		default:
-			/*******************************************************************
-			 * This is an ordinary assertion--either an ExprNode or an * AssumeProve node. *
-			 *******************************************************************/
-			if (heirs[nextTok].getKind() == N_AssumeProve) {
-				/*****************************************************************
-				 * This is an AssumeProve node. * * For an ordinary ASSUME/PROVE, we need to
-				 * save symbol * declarations from top-level NEW statements in the ASSUME to *
-				 * make them visible only in the proof. If this is a SUFFICES * ASSUME/PROVE, we
-				 * don't need to do that because we want those * symbol declarations to be
-				 * visible outside the PROVE clause as * well. *
-				 *****************************************************************/
-				isAssumeProve = true;
-				if (!isSuffices) {
-					symbolTable.pushContext(new Context(moduleTable, errors));
-// System.out.println("here") ;
-				}
-				;
-// System.out.println("here and there") ;
-				body = generateAssumeProve(heirs[nextTok], cm);
-				if (!isSuffices) {
-					assumeContext = symbolTable.getContext();
-					symbolTable.popContext();
-				}
-				;
-			} else {
-				/*****************************************************************
-				 * This is an ordinary expression. *
-				 *****************************************************************/
-				body = generateExpression(heirs[nextTok], cm);
-			}
-			;
-			nextTok++;
-			break;
-		}
-		; // switch
-
-		/***********************************************************************
-		 * Complete the ThmOrOpDefNode, if there is one. *
-		 ***********************************************************************/
-		if (stepNum != null) {
-			// SZA: the next line commented, to prevent a NullPointerException
-			// The method is not executed anyways.
-			// tadn.construct(true, body, cm, symbolTable, null) ;
-		}
-		;
-
-		/***********************************************************************
-		 * Restore heirs and nextTok if the statement's tokens were inside a *
-		 * NonExprBody node. *
-		 ***********************************************************************/
-		if (hasNonExprBody) {
-			heirs = savedHeirs;
-			nextTok = savedNextTok + 1;
-		}
-		;
-
-		/***********************************************************************
-		 * Set proof to the proof, or to null if there is none. There is no * check made
-		 * to see if this is a kind of step that should have a * proof. Thus, adding a
-		 * proof to something like a WITNESS statement * requires changing only the
-		 * parsing phase (specified by tla+.jj). *
-		 ***********************************************************************/
-		ProofNode proof = null;
-		if (heirs.length > nextTok) {
-			if (isAssumeProve && !isSuffices) {
-				symbolTable.pushContext(assumeContext);
-			}
-			;
-			proof = generateProof(heirs[nextTok], cm);
-			if (isAssumeProve && !isSuffices) {
-				symbolTable.popContext();
-			}
-			;
-		}
-		;
-
-		TheoremNode thm = new TheoremNode(stn, body, cm, proof, tadn);
-		thm.suffices = isSuffices;
-		return thm;
-
-	} // generateNumerableStep
 
 	private final LeafProofNode generateLeafProof(TreeNode stn, ModuleNode cm) throws AbortException {
 		TreeNode heirs[] = stn.heirs();
@@ -6388,7 +6496,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * The following check added by LL on 16 Feb 2009. *
 			 *********************************************************************/
 			if (facts.length + defs.length == 0) {
-				errors.addError(stn.getLocation(), "Empty BY");
+				// This check should be moved to the syntax level.
+				errors.addMessage(ErrorCode.INTERNAL_ERROR, stn.getLocation(), "Empty BY");
 			}
 			;
 		} else {
@@ -6436,10 +6545,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		;
 
 		if (nextTok >= heirs.length) {
-			errors.addError(stn.getLocation(), "Empty BY, USE, or HIDE");
+			// This check should be moved to the syntax level.
+			errors.addMessage(ErrorCode.INTERNAL_ERROR, stn.getLocation(), "Empty BY, USE, or HIDE");
 			return new UseOrHideNode(kind, stn, new LevelNode[0], new SymbolNode[0], isOnly);
 		}
-		Vector vec = new Vector();
+		Vector<LevelNode> vec = new Vector<>();
 		/*********************************************************************
 		 * To hold the facts and then the defs. *
 		 *********************************************************************/
@@ -6471,8 +6581,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (moduleNode != null) {
 					vec.addElement(moduleNode);
 				} else {
-					errors.addError(heirs[nextTok].getLocation(),
-							"Module `" + moduleId + "' used without being extended or instantiated.");
+					// BY MODULE Naturals syntax is likely to be removed:
+					// https://github.com/tlaplus/rfcs/issues/18
+					errors.addMessage(ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							heirs[nextTok].getLocation(),
+							"Module `%s' used without being extended or instantiated.",
+							moduleId);
 				}
 			} // if
 			else {
@@ -6503,7 +6617,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		; // while
 		LevelNode[] facts = new LevelNode[vec.size()];
 		for (int i = 0; i < vec.size(); i++) {
-			facts[i] = (LevelNode) vec.elementAt(i);
+			facts[i] = vec.elementAt(i);
 		}
 		;
 
@@ -6514,7 +6628,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		if (nextTok >= heirs.length) {
 			defs = new SymbolNode[0];
 		} else {
-			vec = new Vector();
+			vec = new Vector<LevelNode>();
 			nextTok++;
 			while (nextTok < heirs.length) {
 				if (heirs[nextTok].getKind() == TLAplusParserConstants.MODULE) {
@@ -6534,8 +6648,14 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 					if (moduleNode != null) {
 						vec.addElement(moduleNode);
 					} else {
-						errors.addError(heirs[nextTok].getLocation(),
-								"Module `" + moduleId + "' used without being extended or instantiated.");
+						// BY DEF MODULE Naturals syntax is likely to be removed:
+						// https://github.com/tlaplus/rfcs/issues/18
+						errors.addMessage(
+							ErrorCode.UNSUPPORTED_LANGUAGE_FEATURE,
+							heirs[nextTok].getLocation(),
+							"Module `%s' used without being extended or instantiated.",
+							moduleId
+						);
 					}
 				} // if
 				else {
@@ -6556,7 +6676,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 						 * selectorToNode. But a little redundancy can't hurt. * But a little redundancy
 						 * can't hurt. *
 						 ***************************************************************/
-						errors.addError(heirs[nextTok].getLocation(),
+						errors.addMessage(ErrorCode.SYMBOL_UNDEFINED,
+								heirs[nextTok].getLocation(),
 								"DEF clause entry should describe a defined operator.");
 					} // else
 				} // else
@@ -6669,14 +6790,21 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 *********************************************************************/
 
 		if (!inOpDefNode()) {
-			errors.addError(stn.getLocation(), "Label not in definition or proof step.");
+			errors.addMessage(
+				ErrorCode.LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP,
+				stn.getLocation(),
+				"Label not in definition or proof step."
+			);
 			return nullLabelNode;
 		}
 		;
 
 		if (noLabelsAllowed()) {
-			errors.addError(stn.getLocation(),
-					"Label not allowed within scope of declaration in " + "nested ASSUME/PROVE.");
+			errors.addMessage(
+				ErrorCode.LABEL_NOT_ALLOWED_IN_NESTED_ASSUME_PROVE_WITH_NEW,
+				stn.getLocation(),
+				"Label not allowed within scope of declaration in nested ASSUME/PROVE."
+			);
 			return nullLabelNode;
 		}
 		;
@@ -6687,8 +6815,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * where an "@" could appear. The test for this * is taken from
 		 * generateExpression. *
 		 ***********************************************************************/
-		if (!((excStack.empty() || excSpecStack.empty()))) {
-			errors.addError(stn.getLocation(), "Labels inside EXCEPT clauses are not yet implemented.");
+		if (!((excStack.isEmpty() || excSpecStack.isEmpty()))) {
+			errors.addMessage(
+				ErrorCode.LABEL_NOT_ALLOWED_IN_FUNCTION_EXCEPT,
+				stn.getLocation(),
+				"Labels inside EXCEPT clauses are not yet implemented."
+			);
 			return nullLabelNode;
 		}
 		;
@@ -6707,7 +6839,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			body = generateExpression(labelExpChildren[2], cm);
 		}
 		;
-		Hashtable ht = popLabelNodeSet();
+		final Hashtable<UniqueString, LabelNode> ht = popLabelNodeSet();
 
 		/***********************************************************************
 		 * We now create the LabelNode. *
@@ -6751,8 +6883,17 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				if (argNode instanceof FormalParamNode) {
 					arg = (FormalParamNode) argNode;
 				} else {
-					errors.addError(argSyntaxNode.getLocation(),
-							"Illegal parameter " + argName.toString() + " of label `" + name.toString() + "'.");
+					// This error will be a subset of all unnecessary label
+					// parameter errors, specifically for the case where the
+					// parameter is coincidentally the name of an existing
+					// definition such as an operator, constant, or variable.
+					errors.addMessage(
+						ErrorCode.LABEL_PARAMETER_UNNECESSARY,
+						argSyntaxNode.getLocation(),
+						"Illegal parameter %s of label `%s'.",
+						argName.toString(),
+						name.toString()
+					);
 					arg = new FormalParamNode(argName, 0, argSyntaxNode, null, cm);
 					/**********************************************************
 					 * Create a dummy FormalParamNode to prevent a null * pointer exception in later
@@ -6777,20 +6918,25 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * by the method. *
 		 *********************************************************************/
 		if (!addLabelNodeToSet(retVal)) {
-			errors.addError(stn.getLocation(), "Duplicate label `" + name.toString() + "'.");
+			errors.addMessage(
+				ErrorCode.LABEL_REDEFINITION,
+				stn.getLocation(),
+				"Duplicate label `%s'.",
+				name.toString()
+			);
 		}
 		;
 		return retVal;
 	} // generateLabel
 
-	Vector LSlabels = new Vector();
 	/***********************************************************************
 	 * LSlabels.elementAt(i) is a HashTable that represents * LS.labels[i+1]. The
 	 * values in the Hashtable are LabelNode objects, * where ln.getName() is the
 	 * key of object ln. The empty set is * represented by null. *
 	 ***********************************************************************/
+	final Vector<Hashtable<UniqueString, LabelNode>> LSlabels = new Vector<>();
 
-	Vector LSparamSeq = new Vector();
+	final Vector<Vector<FormalParamNode[]>> LSparamSeq = new Vector<>();
 
 	/***********************************************************************
 	 * LsparamSeq.elementAt(i) is a Vector whose elements are of type *
@@ -6806,10 +6952,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * it pushes an "empty" record onto the end of LS. *
 		 ***********************************************************************/
 		LSlabels.addElement(null);
-		LSparamSeq.addElement(new Vector());
+		LSparamSeq.addElement(new Vector<>());
 	}
 
-	Hashtable popLabelNodeSet() {
+	Hashtable<UniqueString, LabelNode> popLabelNodeSet() {
 		/***********************************************************************
 		 * Implements LS' = Front(LS) * return Last(LS).labels *
 		 ***********************************************************************/
@@ -6818,7 +6964,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			throw new WrongInvocationException("popLabelNodeSet called on empty stack.");
 		}
 		;
-		Hashtable retVal = (Hashtable) LSlabels.elementAt(size - 1);
+		final Hashtable<UniqueString, LabelNode> retVal = LSlabels.elementAt(size - 1);
 		LSlabels.removeElementAt(size - 1);
 		LSparamSeq.removeElementAt(size - 1);
 		return retVal;
@@ -6837,9 +6983,9 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			throw new WrongInvocationException("addLabelNodeToSet called on empty stack.");
 		}
 		;
-		Hashtable ht = (Hashtable) LSlabels.elementAt(size - 1);
+		Hashtable<UniqueString, LabelNode> ht = LSlabels.elementAt(size - 1);
 		if (ht == null) {
-			ht = new Hashtable();
+			ht = new Hashtable<>();
 			LSlabels.setElementAt(ht, size - 1);
 		}
 		boolean retVal = !ht.containsKey(ln.getName());
@@ -6861,7 +7007,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return;
 		}
 		;
-		Vector lastFormalParams = (Vector) LSparamSeq.elementAt(LSparamSeq.size() - 1);
+		final Vector<FormalParamNode[]> lastFormalParams = LSparamSeq.elementAt(LSparamSeq.size() - 1);
 		lastFormalParams.addElement(odns);
 	}
 
@@ -6875,7 +7021,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return;
 		}
 		;
-		Vector lastFormalParams = (Vector) LSparamSeq.elementAt(LSparamSeq.size() - 1);
+		final Vector<FormalParamNode[]> lastFormalParams = LSparamSeq.elementAt(LSparamSeq.size() - 1);
 		int size = lastFormalParams.size();
 		if (size == 0) {
 			throw new WrongInvocationException("popFormalParams called on empty stack.");
@@ -6900,20 +7046,26 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		for (int i = 0; i < odns.length; i++) {
 			if (!opParams.add(odns[i])) {
 				retVal = false;
-				errors.addError(ln.stn.getLocation(), "Repeated formal parameter " + odns[i].getName().toString()
-						+ " \nin label `" + ln.getName().toString() + "'.");
+				errors.addMessage(ErrorCode.LABEL_PARAMETER_REPETITION,
+						ln.stn.getLocation(),
+						"Repeated formal parameter %s \nin label `%s'.",
+						odns[i].getName().toString(),
+						ln.getName().toString());
 			}
 			;
 		} // for ;
-		Vector lastFormalParams = (Vector) LSparamSeq.elementAt(LSparamSeq.size() - 1);
+		final Vector<FormalParamNode[]> lastFormalParams = LSparamSeq.elementAt(LSparamSeq.size() - 1);
 		int size = lastFormalParams.size();
 		for (int i = 0; i < size; i++) {
-			FormalParamNode[] ops = (FormalParamNode[]) lastFormalParams.elementAt(i);
+			FormalParamNode[] ops = lastFormalParams.elementAt(i);
 			for (int j = 0; j < ops.length; j++) {
 				if (!opParams.remove(ops[j])) {
 					retVal = false;
-					errors.addError(ln.stn.getLocation(), "Label " + ln.getName().toString()
-							+ " must contain formal parameter `" + ops[j].getName().toString() + "'.");
+					errors.addMessage(ErrorCode.LABEL_PARAMETER_MISSING,
+							ln.stn.getLocation(),
+							"Label %s must contain formal parameter `%s'.",
+							ln.getName().toString(),
+							ops[j].getName().toString());
 				}
 				;
 			} // for j;
@@ -6926,7 +7078,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				FormalParamNode nd = (FormalParamNode) iter.next();
 				res = res + nd.getName().toString() + "  ";
 			} // while
-			errors.addError(ln.stn.getLocation(), res);
+			errors.addMessage(ErrorCode.LABEL_PARAMETER_UNNECESSARY, ln.stn.getLocation(), "%s", res);
 		} // if
 		return retVal;
 	}
@@ -7056,11 +7208,11 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 * A variable used in the Tarjan algorithm. *
 	 ***********************************************************************/
 
-	Vector nstack = new Vector(10);
 	/***********************************************************************
 	 * A vector of OpDefNode objects, representing the stack of the Tarjan *
 	 * algorithm. *
 	 ***********************************************************************/
+	final Vector<OpDefNode> nstack = new Vector<>(10);
 
 	int moduleNestingLevel = -1;
 
@@ -7212,7 +7364,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * declaration in a RECURSIVE statement and its definition. *
 		 ***********************************************************************/
 		if (unresolvedSum > 0) {
-			errors.addError(tn.getLocation(), type + " may not appear within " + "a recursive definition section.");
+			errors.addMessage(
+				ErrorCode.RECURSIVE_SECTION_CONTAINS_ILLEGAL_DEFINITION,
+				tn.getLocation(),
+				"%s may not appear within a recursive definition section.",
+				type
+			);
 		}
 	}
 
@@ -7220,7 +7377,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		/***********************************************************************
 		 * Called at the end of a LET clause and at the end of processing a * module to
 		 * check for operators that were declared in a RECURSIVE * statement but not
-		 * defined. It calls errors.addError to report any * that it finds. *
+		 * defined. It calls errors.addMessage to report any * that it finds. *
 		 ***********************************************************************/
 		/***********************************************************************
 		 * The number of operators declared in RECURSIVE statements within the * LET but
@@ -7232,10 +7389,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 * at the current LET/IN level but not defined. *
 			 *********************************************************************/
 			for (int i = 0; i < cm.recursiveDecls.size(); i++) {
-				OpDefNode odn = (OpDefNode) cm.recursiveDecls.elementAt(i);
+				OpDefNode odn = cm.recursiveDecls.elementAt(i);
 				if ((odn.letInLevel == curLevel) && odn.inRecursive && (!odn.isDefined)) {
-					errors.addError(odn.getTreeNode().getLocation(),
-							"Symbol " + odn.getName().toString() + " declared in RECURSIVE statement but not defined.");
+					errors.addMessage(ErrorCode.RECURSIVE_OPERATOR_DECLARED_BUT_NOT_DEFINED,
+							odn.getTreeNode().getLocation(),
+							"Symbol %s declared in RECURSIVE statement but not defined.",
+							odn.getName().toString());
 				}
 				;
 			}

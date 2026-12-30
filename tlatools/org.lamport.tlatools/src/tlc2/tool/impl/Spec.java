@@ -11,9 +11,11 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import tla2sany.modanalyzer.ParseUnit;
+import tla2sany.modanalyzer.SpecObj;
 import tla2sany.semantic.APSubstInNode;
 import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExprOrOpArgNode;
@@ -41,6 +43,8 @@ import tlc2.util.Context;
 import tlc2.util.ObjLongTable;
 import tlc2.util.Vect;
 import tlc2.value.ValueConstants;
+import tlc2.value.impl.EvaluatingValue;
+import tlc2.tool.coverage.CostModel;
 import tlc2.value.impl.LazyValue;
 import tlc2.value.impl.ModelValue;
 import util.Assert;
@@ -81,7 +85,7 @@ abstract class Spec
 
     // SZ Feb 20, 2009: added support to name resolver, to be able to run outside of the tool
 	public Spec(final String specDir, final String specFile, final String configFile, final FilenameToStream resolver,
-			Mode mode) {
+			Mode mode, final Map<String, Object> params) {
         this.specDir = specDir;
         this.rootFile = specFile;
         this.defns = new Defns();
@@ -96,7 +100,15 @@ abstract class Spec
         this.config.parse();
         ModelValue.setValues(); // called after seeing all model values
 
-        specProcessor = new SpecProcessor(getRootName(), resolver, toolId, defns, config, this, this, tlaClass, mode);
+        // construct new specification object, if the
+        // passed one was null
+        final SpecObj specObj;
+        if (params.isEmpty()) {
+        	specObj = new SpecObj(this.rootFile, resolver);
+        } else {
+        	specObj = new ParameterizedSpecObj(this, resolver, params);
+        }
+        specProcessor = new SpecProcessor(getRootName(), resolver, toolId, defns, config, this, this, tlaClass, mode, specObj);
         
         this.unprocessedDefns = specProcessor.getUnprocessedDefns();
     }
@@ -125,6 +137,45 @@ abstract class Spec
     /* Return the variable if expr is a primed state variable. Otherwise, null. */
     public final SymbolNode getPrimedVar(SemanticNode expr, Context c, boolean cutoff)
     {
+        if (expr instanceof SubstInNode)
+        {
+            SubstInNode expr1 = (SubstInNode) expr;
+            Subst[] subs = expr1.getSubsts();
+            Context c1 = c;
+            for (int i = 0; i < subs.length; i++) {
+                Subst sub = subs[i];
+                c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, toolId));
+            }
+            return this.getPrimedVar(expr1.getBody(), c1, cutoff);
+        }
+        if (expr instanceof APSubstInNode)
+        {
+            APSubstInNode expr1 = (APSubstInNode) expr;
+            Subst[] subs = expr1.getSubsts();
+            Context c1 = c;
+            for (int i = 0; i < subs.length; i++) {
+                Subst sub = subs[i];
+                c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, toolId));
+            }
+            return this.getPrimedVar(expr1.getBody(), c1, cutoff);
+        }
+        if (expr instanceof LetInNode)
+        {
+            LetInNode expr1 = (LetInNode) expr;
+            OpDefNode[] letDefs = expr1.getLets();
+            Context c1 = c;
+            for (int i = 0; i < letDefs.length; i++) {
+                OpDefNode opDef = letDefs[i];
+                if (opDef.getArity() == 0) {
+                    c1 = c1.cons(opDef, new LazyValue(opDef.getBody(), c1, CostModel.DO_NOT_RECORD));
+                }
+            }
+            return this.getPrimedVar(expr1.getBody(), c1, cutoff);
+        }
+        if (expr instanceof LabelNode)
+        {
+            return this.getPrimedVar(((LabelNode) expr).getBody(), c, cutoff);
+        }
         if (expr instanceof OpApplNode)
         {
             OpApplNode expr1 = (OpApplNode) expr;
@@ -168,6 +219,14 @@ abstract class Spec
 		return specProcessor.getActionConstraints();
 	}
 
+	public final ExprNode getRLReward() {
+		return specProcessor.getRLReward();
+	}
+
+	public final ExprNode getPeriodic() {
+		return specProcessor.getPeriodic();
+	}
+	
     /* Get the initial state predicate of the specification.  */
 	public final Vect<Action> getInitStateSpec() {
 		return specProcessor.getInitPred();
@@ -184,8 +243,17 @@ abstract class Spec
     public final SemanticNode getViewSpec()
     {
         String name = this.config.getView();
-        if (name.length() == 0)
-            return null;
+        if (name.length() == 0) {
+            final OpDefNode paramView = specProcessor.getSpecObj().getView();
+            if (paramView == null) {
+                return null;
+            }
+            if (paramView.getArity() != 0) {
+                Assert.fail(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG,
+                        new String[] { "view function", paramView.getName().toString() });
+            }
+            return paramView.getBody();
+        }
 
         Object view = this.defns.get(name);
         if (view == null)
@@ -204,6 +272,10 @@ abstract class Spec
         return def.getBody();
     }
 
+    public final boolean hasAlias() {
+		return !"".equals(this.config.getAlias());
+    }
+    
     /* Get the alias declaration for the state variables. */
     public final SemanticNode getAliasSpec()
     {
@@ -233,30 +305,54 @@ abstract class Spec
         return def.getBody();
     }
 
-    public final SemanticNode getPostConditionSpec()
+    public final Action[] getPostConditionSpecs()
     {
-        String name = this.config.getPostCondition();
-        if (name.length() == 0)
+    	final List<Action> res = this.specProcessor.getPostConditionSpecs();
+
+        final Vect postConditions = this.config.getPostConditions();
+        for (int i = 0; i < postConditions.size(); i++)
         {
-            return null;
+            final String name = (String) postConditions.elementAt(i);
+        	Object type = this.defns.get(name);
+        	if (type == null)
+        	{
+        		Assert.fail(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, new String[] { "post condition", name });
+        	}
+        	if (!(type instanceof OpDefNode))
+        	{
+        		Assert.fail(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, new String[] { "post condition", name });
+        	}
+        	OpDefNode def = (OpDefNode) type;
+        	if (def.getArity() != 0)
+        	{
+        		Assert.fail(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, new String[] { "post condition", name });
+        		
+        	}
+        	res.add(new Action(def.getBody(), Context.Empty, name));
         }
 
-        Object type = this.defns.get(name);
+        return res.toArray(Action[]::new);
+    }
+
+    public final OpDefNode getCounterExampleDef()
+    {
+    	// Defined in TLCExt.tla
+        Object type = this.defns.get("CounterExample");
         if (type == null)
         {
-            Assert.fail(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, new String[] { "post condition", name });
+        	// Not used anywhere in the current spec.
+            return null;
         }
-        if (!(type instanceof OpDefNode))
+        if (!(type instanceof EvaluatingValue))
         {
-            Assert.fail(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, new String[] { "post condition", name });
+            Assert.fail(EC.GENERAL);
         }
-        OpDefNode def = (OpDefNode) type;
+        OpDefNode def = ((EvaluatingValue) type).getOpDef();
         if (def.getArity() != 0)
         {
-            Assert.fail(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, new String[] { "post condition", name });
-
+            Assert.fail(EC.GENERAL);
         }
-        return def.getBody();
+        return def;
     }
 
 	public final boolean livenessIsTrue() {
@@ -360,7 +456,7 @@ abstract class Spec
 
 		// CalvinL/LL/MAK 02/2021: Added conditional as part of Github issue #362 Name
 		// clash between variable in refined spec and operator in instantiated spec. See
-		// releated test in Github362.java.
+		// related test in Github362.java.
         if (opNode.getKind() != UserDefinedOpKind) {
 			result = s.lookup(opNode.getName());
 			if (result != null) {

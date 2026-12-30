@@ -16,9 +16,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.StringTokenizer;
 
+import tla2sany.semantic.Errors;
 import tla2sany.semantic.ExternalModuleTable;
 import tla2sany.semantic.FormalParamNode;
-import tla2sany.semantic.Generator;
 import tla2sany.semantic.OpDefOrDeclNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
@@ -39,8 +39,6 @@ import util.UniqueString;
 
 public class Explorer {
 
-	public Generator generator;
-
 	// Next three vars used in reading commands from keyboard
 	private final InputStreamReader inStream = new InputStreamReader(System.in);
 	private final int inCapacity = 100;
@@ -59,11 +57,13 @@ public class Explorer {
 	private ExploreNode obj;
 
 	private ExternalModuleTable mt;
+	private final Errors errors;
 
 	// Constructor
-	public Explorer(ExternalModuleTable mtarg) {
+	public Explorer(ExternalModuleTable mtarg, Errors errors) {
 
 		mt = mtarg;
+		this.errors = errors;
 
 	}
 
@@ -101,7 +101,7 @@ public class Explorer {
 		// See if the object requested is already in the table
 		if ((obj = (ExploreNode) semNodesTable.get(icmd)) != null) {
 			// Print tree to depth of icmd2
-			System.out.println(((ExploreNode) obj).toString(depth));
+			System.out.println(((ExploreNode) obj).toString(depth, errors));
 			System.out.print("\n" + ((ExploreNode) obj).levelDataToString());
 		} else {
 			// object requested is not in semNodesTable
@@ -111,7 +111,7 @@ public class Explorer {
 
 	private void lookUpAndPrintSyntaxTree(String symbName) {
 
-		Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
+		final Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
 
 		// Collect in Vector symbols all SymbolNodes in the semNodesTable whose name ==
 		// symbName
@@ -130,8 +130,8 @@ public class Explorer {
 
 		// Print them all
 		for (int i = 0; i < symbolVect.size(); i++) {
-			SymbolNode sym = (SymbolNode) (symbolVect.elementAt(i));
-			((SemanticNode) (sym)).getTreeNode().printST(0);
+			SymbolNode sym = symbolVect.elementAt(i);
+			sym.getTreeNode().printST(0);
 			System.out.println();
 		}
 
@@ -139,7 +139,7 @@ public class Explorer {
 
 	private void lookUpAndPrintDef(String symbName) {
 
-		Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
+		final Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
 
 		// Collect in Vector symbols all SymbolNodes in the semNodesTable whose name ==
 		// symbName
@@ -158,7 +158,7 @@ public class Explorer {
 
 		// Print them all
 		for (int i = 0; i < symbolVect.size(); i++) {
-			SymbolNode sym = (SymbolNode) (symbolVect.elementAt(i));
+			SymbolNode sym = symbolVect.elementAt(i);
 			if (sym instanceof OpDefOrDeclNode) {
 				if (((OpDefOrDeclNode) sym).getOriginallyDefinedInModuleNode() != null) {
 					System.out.print(
@@ -169,15 +169,14 @@ public class Explorer {
 			} else if (sym instanceof FormalParamNode) {
 				System.out.print("Module: " + ((FormalParamNode) sym).getModuleNode().getName());
 			}
-			System.out.println(((ExploreNode) (symbolVect.elementAt(i))).toString(100));
-			System.out.println();
+			System.out.println(symbolVect.elementAt(i).toString(100, errors) + "\n");
 		}
 
 	}
 
 	private void levelDataPrint(String symbName) {
 
-		Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
+		final Vector<SymbolNode> symbolVect = new Vector<>(8); // Initial room for 8 symbols with same name
 
 		// Collect in Vector symbols all SymbolNodes in the semNodesTable whose name ==
 		// symbName
@@ -196,7 +195,7 @@ public class Explorer {
 
 		// Print them all
 		for (int i = 0; i < symbolVect.size(); i++) {
-			SymbolNode sym = (SymbolNode) (symbolVect.elementAt(i));
+			SymbolNode sym = symbolVect.elementAt(i);
 			if (sym instanceof OpDefOrDeclNode) {
 				if (((OpDefOrDeclNode) sym).getOriginallyDefinedInModuleNode() != null) {
 					System.out.print(
@@ -237,9 +236,9 @@ public class Explorer {
 				// Print the semantic graph, rooted in the Module Table
 				// excluding built-ins and ops defined in module Naturals
 				if (icmd2 != null) {
-					mt.printExternalModuleTable(icmd2.intValue(), false);
+					mt.printExternalModuleTable(icmd2.intValue(), false, errors);
 				} else {
-					mt.printExternalModuleTable(2, false);
+					mt.printExternalModuleTable(2, false, errors);
 				}
 
 			} else if (firstToken.toLowerCase().equals("mt*")) {
@@ -247,9 +246,9 @@ public class Explorer {
 				// Print the semantic graph, rooted in the Module Table
 				// including builtins and ops defined in Naturals
 				if (icmd2 != null) {
-					mt.printExternalModuleTable(icmd2.intValue(), true);
+					mt.printExternalModuleTable(icmd2.intValue(), true, errors);
 				} else {
-					mt.printExternalModuleTable(2, true);
+					mt.printExternalModuleTable(2, true, errors);
 				}
 
 			} else if (firstToken.equalsIgnoreCase("dot")) {
@@ -324,9 +323,9 @@ public class Explorer {
 		// "mt" command, which defaults to 2
 		if (ntokens < 2 || (icmd2 != null && icmd2.intValue() < 0)) {
 			if (firstToken.toLowerCase().startsWith("mt")) {
-				icmd2 = new Integer(2);
+				icmd2 = 2;
 			} else {
-				icmd2 = new Integer(4);
+				icmd2 = 4;
 			}
 		}
 

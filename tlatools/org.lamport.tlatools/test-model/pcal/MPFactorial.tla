@@ -28,11 +28,11 @@ EXTENDS Naturals, Sequences, TLC
   end algorithm
 ***************************************************************************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-1dbfa1687c2aacb174fffdcfcb1e6b08
+\* BEGIN TRANSLATION (chksum(pcal) = "671e5aa1" /\ chksum(tla) = "beb69680")
 CONSTANT defaultInitValue
-VARIABLES result, pc, stack, arg1, u
+VARIABLES pc, result, stack, arg1, u
 
-vars == << result, pc, stack, arg1, u >>
+vars == << pc, result, stack, arg1, u >>
 
 ProcSet == (1..2) \cup {3}
 
@@ -113,7 +113,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-c530d8d4ac433df112955db00ba9f4a7
+\* END TRANSLATION
 
 
 Invariant == result \in Nat

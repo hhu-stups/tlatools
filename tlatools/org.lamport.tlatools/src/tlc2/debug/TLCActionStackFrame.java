@@ -32,6 +32,7 @@ import org.eclipse.lsp4j.debug.Variable;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
 import tlc2.tool.Action;
+import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
 import tlc2.tool.FingerprintException;
 import tlc2.tool.TLCState;
@@ -59,10 +60,13 @@ public class TLCActionStackFrame extends TLCStateStackFrame {
 	public TLCActionStackFrame(TLCStackFrame parent, SemanticNode expr, Context c, Tool tool, TLCState predecessor,
 			Action a, TLCState ps, RuntimeException e) {
 		super(parent, expr, c, tool, ps /* super calls ps.deepCopy() */, e);
+		// We may create redundant TLCActionStackFrames when - for example - evaluating
+		// the enablement conditions of an action.
 		assert predecessor != null;
 		assert a != null;
 		assert ps != null;
-		assert ps.getPredecessor() != null;
+		// either ps is a stuttering state or has a predecessor.
+		assert predecessor.getLevel() == ps.getLevel() || ps.getPredecessor() != null || ps.isInitial();
 		// We *cannot* assert allAssigned here cause the check if ps is a good state (Tool#isGoodState) happens later.
 //		assert predecessor.allAssigned();
 //		assert ps.getPredecessor().allAssigned();
@@ -119,6 +123,13 @@ public class TLCActionStackFrame extends TLCStateStackFrame {
 			} catch (TLCRuntimeException | EvalException | FingerprintException e) {
 				return fallback == null ? e : fallback;
 			}
+		});
+	}
+
+	@Override
+	protected IValue evaluate(SemanticNode expr, Context ctxt) throws Exception {
+		return tool.eval(() -> {
+			return tool.noDebug().eval(expr, ctxt, getS(), getT(), EvalControl.Clear);
 		});
 	}
 }

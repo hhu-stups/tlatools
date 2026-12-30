@@ -40,6 +40,7 @@ package tla2sany.semantic;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -94,7 +95,7 @@ public class LabelNode extends ExprNode
     * beginning of OpDefOrLabelNode.java for an explanation.               *
     ***********************************************************************/
 
-  private Hashtable labels = null ;
+  private Hashtable<UniqueString, LabelNode> labels = null ;
     /***********************************************************************
     * This field is used to implement the OpDefOrLabel interface.  It is   *
     * a hashtable of OpDefNode objects representing labels within the      *
@@ -165,7 +166,7 @@ public class LabelNode extends ExprNode
   * There doesn't seem to be any easy way to write these methods only      *
   * once.                                                                  *
   *************************************************************************/
-  public void setLabels(Hashtable ht) {labels = ht; }
+  public void setLabels(Hashtable<UniqueString, LabelNode> ht) {labels = ht; }
     /***********************************************************************
     * Sets the set of labels.                                              *
     ***********************************************************************/
@@ -185,8 +186,8 @@ public class LabelNode extends ExprNode
     * as odn, then odn is added to the set and true is return; else the    *
     * set is unchanged and false is returned.                              *
     ***********************************************************************/
-    if (labels == null) {labels = new Hashtable(); } ;
-    if (labels.containsKey(odn)) {return false ;} ;
+    if (labels == null) {labels = new Hashtable<>(); } ;
+    if (labels.containsKey(odn.getName())) {return false ;} ;
     labels.put(odn.getName(), odn) ;
     return true;
    }
@@ -197,12 +198,12 @@ public class LabelNode extends ExprNode
     * `labels'.                                                            *
     ***********************************************************************/
     if (labels == null) {return new LabelNode[0];} ;
-    Vector v = new Vector() ;
-    Enumeration e = labels.elements() ;
+    final Vector<LabelNode> v = new Vector<>() ;
+    final Enumeration<LabelNode> e = labels.elements() ;
     while (e.hasMoreElements()) { v.addElement(e.nextElement()); } ;
     LabelNode[] retVal = new LabelNode[v.size()] ;
     for (int i = 0 ; i < v.size() ; i++)
-      {retVal[i] = (LabelNode) v.elementAt(i); } ;
+      {retVal[i] = v.elementAt(i); } ;
     return retVal ;
    }
 
@@ -217,14 +218,14 @@ public class LabelNode extends ExprNode
   * Level-Checking.                                                        *
   *************************************************************************/
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (levelChecked >= iter) {return true ;} ;
     levelChecked = iter;
     boolean retVal = true ;
     for (int i=0; i < params.length; i++) {
-      if (params[i] != null) {params[i].levelCheck(iter);} ;
+      if (params[i] != null) {params[i].levelCheck(iter, errors);} ;
      } ;
-    return this.body.levelCheck(iter) && retVal ;
+    return this.body.levelCheck(iter, errors) && retVal ;
   }
 
   @Override
@@ -296,19 +297,19 @@ public class LabelNode extends ExprNode
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
-    String ret = "\n*LabelNode: " + super.toString(depth);
+    String ret = "\n*LabelNode: " + super.toString(depth, errors);
     ret += Strings.indent(2, "\nname: " + name.toString()) ;
     for (int i = 0; i < params.length; i++) {
       ret += Strings.indent(2,
                             "\nparam[" + i + "]:" +
                                  Strings.indent(2,
-                                                params[i].toString(depth-1)));
+                                                params[i].toString(depth-1, errors)));
      } ;
     ret += Strings.indent(2, "\nisAssumeProve: " + isAssumeProve) ;
     ret += Strings.indent(2, "\nBody:" +
-                               Strings.indent(2, body.toString(depth-1)));
+                               Strings.indent(2, body.toString(depth-1, errors)));
 
     /***********************************************************************
     * The following is the same for all classes that implement the         *
@@ -316,31 +317,31 @@ public class LabelNode extends ExprNode
     ***********************************************************************/
     if (labels != null) {
        ret += "\n  Labels: " ;
-       Enumeration list = labels.keys() ;
+       Enumeration<UniqueString> list = labels.keys() ;
        while (list.hasMoreElements()) {
-          ret += ((UniqueString) list.nextElement()).toString() + "  " ;
+          ret += (list.nextElement()).toString() + "  " ;
          } ;
       }
     else {ret += "\n  Labels: null";} ;
     if (this.subExpressionOf != null) {
        ret += Strings.indent(2, "\nsubExpressionOf: " +
-                  Strings.indent(2, this.subExpressionOf.toString(1))) ;} ;
+                  Strings.indent(2, this.subExpressionOf.toString(1, errors))) ;} ;
 
     if (goal != null) {
-      ret += "\n goal: " + Strings.indent(4, this.goal.toString(1)) +
+      ret += "\n goal: " + Strings.indent(4, this.goal.toString(1, errors)) +
              "\n goalClause: " + goalClause ;
      } ;
     return ret;
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       Element ret = doc.createElement("LabelNode");
       ret.appendChild(appendText(doc,"uniquename",getName().toString()));
       ret.appendChild(appendText(doc,"arity",Integer.toString(getArity())));
-      ret.appendChild(appendElement(doc,"body",body.export(doc,context)));
+      ret.appendChild(appendElement(doc,"body",body.export(doc,context, filter)));
       Element arguments = doc.createElement("params");
-      for (int i=0; i<params.length; i++) arguments.appendChild(params[i].export(doc,context));
+      for (int i=0; i<params.length; i++) arguments.appendChild(params[i].export(doc,context, filter));
       ret.appendChild(arguments);
       return ret;
     }

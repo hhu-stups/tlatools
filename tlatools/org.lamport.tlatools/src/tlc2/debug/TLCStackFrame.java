@@ -26,7 +26,6 @@
 package tlc2.debug;
 
 import java.net.URI;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -36,7 +35,10 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 
+import org.eclipse.lsp4j.debug.ContinueResponse;
 import org.eclipse.lsp4j.debug.EvaluateArguments;
 import org.eclipse.lsp4j.debug.EvaluateResponse;
 import org.eclipse.lsp4j.debug.Scope;
@@ -45,27 +47,34 @@ import org.eclipse.lsp4j.debug.Source;
 import org.eclipse.lsp4j.debug.StackFrame;
 import org.eclipse.lsp4j.debug.StackFramePresentationHint;
 import org.eclipse.lsp4j.debug.StoppedEventArguments;
+import org.eclipse.lsp4j.debug.StoppedEventArgumentsReason;
 import org.eclipse.lsp4j.debug.Variable;
 
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.semantic.ExprOrOpArgNode;
+import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.ModuleNode;
 import tla2sany.semantic.NumeralNode;
+import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpDeclNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.OpDefOrDeclNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
 import tla2sany.st.Location;
+import tlc2.debug.IDebugTarget.Granularity;
 import tlc2.output.EC;
+import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
 import tlc2.tool.FingerprintException;
 import tlc2.tool.INextStateFunctor.InvariantViolatedException;
+import tlc2.tool.TLCState;
 import tlc2.tool.impl.SpecProcessor;
 import tlc2.tool.impl.Tool;
 import tlc2.util.Context;
 import tlc2.value.IValue;
 import tlc2.value.impl.LazyValue;
+import tlc2.value.impl.StringValue;
 import tlc2.value.impl.TLCVariable;
 import tlc2.value.impl.Value;
 import util.Assert;
@@ -116,6 +125,9 @@ public class TLCStackFrame extends StackFrame {
 
 	public TLCStackFrame(TLCStackFrame parent, SemanticNode node, Context ctxt, Tool tool, RuntimeException e) {
 		this.parent = parent;
+		// This frame may share the node, ctxt, and tool with its parent. For example, a
+		// TLCStateStackFrame and its parent TLCStateStackFrame may differ only in the
+		// TLCState.
 		this.tool = tool;
 		Assert.check(this.tool != null, EC.GENERAL);
 		
@@ -146,6 +158,8 @@ public class TLCStackFrame extends StackFrame {
 		} else {
 			setName(node.getHumanReadableImage());
 		}
+//		setName(parent == null ? "0" : parent.getLevel() + 1 + ":" + node.stn.getLevel() + " " + getName());
+		
 		// There is a 1:n mapping between SemanticNode and TLCStackFrames. For example,
 		// the same SN appears multiple times on the stack in case of recursion. Thus,
 		// node.myUID doesn't suffice as a frame's id, which - by definition - has to
@@ -168,19 +182,29 @@ public class TLCStackFrame extends StackFrame {
 		
 		this.ctxtId = rnd.nextInt(Integer.MAX_VALUE - 1) + 1;
 	}
+	
+//	private int getLevel() {
+//		if (parent == null) {
+//			return 0;
+//		}
+//		return parent.getLevel() + 1;
+//	}
 
 	public TLCStackFrame(TLCStackFrame parent, SemanticNode node, Context ctxt, final Tool tool) {
 		this(parent, node, ctxt, tool, null);
 	}
 
-	protected Variable getStateAsVariable(final IValue value, String varName) {
-		final Variable variable = getVariable(value, UniqueString.of(varName));
+	protected DebugTLCVariable getStateAsVariable(final IValue value, String varName) {
+		final DebugTLCVariable variable = getVariable(value, UniqueString.of(varName));
 		// Because we convert the TLCState (getT) to a RecordValue to re-use the
 		// getVariable(..) implementation, the type (shown when hovering over the
 		// variable in the debugger's variable view) would be RecordValue. This would be
 		// bogus and is, thus, corrected to TLCState here.
 		//TODO: Is it useful to report the level, action, ... here?
 		variable.setType("State");
+		
+		variable.setVscodeVariableMenuContext("state");
+
 		return variable;
 	}
 
@@ -199,7 +223,7 @@ public class TLCStackFrame extends StackFrame {
 		return getVariable(value, UniqueString.of(varName));
 	}
 	
-	protected Variable getVariable(final IValue value, UniqueString varName) {
+	protected DebugTLCVariable getVariable(final IValue value, UniqueString varName) {
 		DebugTLCVariable variable = (DebugTLCVariable) value.toTLCVariable(new DebugTLCVariable(varName), rnd);
 		nestedVariables.put(variable.getVariablesReference(), variable);
 		return variable;
@@ -212,7 +236,9 @@ public class TLCStackFrame extends StackFrame {
 			// doesn't correctly create whitespaces, which might be confusing. However, the
 			// Toolbox's hover help also shows getHumanReadableImage, which is why fixing it
 			// would be desirable.
-			vars.add(variable);
+			if (!vars.contains(variable)) {
+				vars.add(variable);
+			}
 		}
 		if (parent != null) {
 			return parent.getStackVariables(vars);
@@ -316,9 +342,9 @@ public class TLCStackFrame extends StackFrame {
 				// Intentionally not sorting lexicographically because the order given by the
 				// stack is probably more useful.
 				final List<Variable> pVars = getStackVariables(new ArrayList<>());
-				return pVars.toArray(new Variable[pVars.size()]); 
+				return pVars.toArray(Variable[]::new); 
 			}
-			return toSortedArray(vars);
+			return toSortedDistinctArray(vars);
 		});
 	}
 
@@ -330,7 +356,8 @@ public class TLCStackFrame extends StackFrame {
 					// If there is only one module, do *not* organize the constants in the variable
 					// view by modules. In other words, constants get moved up by one level in the
 					// variable view iff there is only one module.
-					e.getValue().entrySet().stream().map(c -> getVariable((Value) c.getValue(), c.getKey().getName()))
+					e.getValue().entrySet().stream()
+							.map(c -> getVariable((Value) c.getValue(), c.getKey().getName()))
 							.forEach(var -> vars.add(var));
 				} else {
 					final ModuleNode module = e.getKey();
@@ -367,15 +394,21 @@ public class TLCStackFrame extends StackFrame {
 			}
 	}
 	
-	protected Variable[] toSortedArray(final List<Variable> vars) {
-		// Its nicer if the variables/constants are sorted lexicographically.
-		vars.sort(new Comparator<Variable>() {
+	protected Variable[] toSortedDistinctArray(final List<Variable> vars) {
+		// Its nicer if variables/constants are sorted lexicographically, and
+		// duplicates removed.
+		final Set<Variable> s = new TreeSet<>(new Comparator<Variable>() {
+			@SuppressWarnings("unchecked")
 			@Override
 			public int compare(Variable o1, Variable o2) {
+				if (o1 instanceof Comparable && o2 instanceof Comparable) {
+					return ((Comparable<Variable>) o1).compareTo(o2);
+				}
 				return o1.getName().compareTo(o2.getName());
 			}
 		});
-		return vars.toArray(new Variable[vars.size()]);
+		s.addAll(vars);
+		return s.toArray(Variable[]::new);
 	}
 	
 	protected Variable getVariable(final LinkedList<SemanticNode> path) {
@@ -386,7 +419,12 @@ public class TLCStackFrame extends StackFrame {
 		if (sn instanceof SymbolNode) {
 			o = tool.lookup((SymbolNode) sn, this.ctxt, false);
 		} else if (sn instanceof ExprOrOpArgNode) {
-			o = tool.getVal((ExprOrOpArgNode) sn, ctxt, false);
+			o = tool.getVal(
+					// Find the first OpApplNode in the path.  For example, this shows the
+					// value of a RecordValue, i.e., the value  42  of the the record
+					// [ foo |-> 42, bar |-> "abc" ].  Without it, the debugger just shows "foo".
+					(ExprOrOpArgNode) path.stream().filter(seg -> seg instanceof OpApplNode).findFirst().orElse(sn),
+					ctxt, false);
 		} else {
 			o = sn;
 		}
@@ -394,7 +432,7 @@ public class TLCStackFrame extends StackFrame {
 		if (o instanceof LazyValue) {
 			// Unlazying might fail if the lazy value is not within the scope of this frame.
 			// In this case, fall-back to sn.
-			o = unlazy((LazyValue) o, o);
+			o = unlazy((LazyValue) o, sn);
 		}
 		
 		final Variable variable;
@@ -458,9 +496,12 @@ public class TLCStackFrame extends StackFrame {
 		final EvaluateResponse er = new EvaluateResponse();
 		try {
 			final URI u = URI.create(ea.getExpression());
-			// Unfortunately, we have to manually strip the extension because the lookup
-			// later is going to be on the module, not the file name.
-			final String moduleName = Paths.get(u.getPath()).getFileName().toString().replaceAll(".tla$", "");
+			// Extract the file name from the URI path using string operations rather
+			// than Paths.get(), which throws InvalidPathException on Windows for URI
+			// paths like "/D:/a/..." (the colon is invalid in a Windows path segment).
+			final String uriPath = u.getPath();
+			final String fileName = uriPath.substring(uriPath.lastIndexOf('/') + 1);
+			final String moduleName = fileName.replaceAll("\\.tla$", "");
 
 			final Location location = Location.parseCoordinates(moduleName, u.getFragment());
 			final LinkedList<SemanticNode> path = tool.getModule(location.source()).pathTo(location);
@@ -482,7 +523,36 @@ public class TLCStackFrame extends StackFrame {
 			return er;
 		}
 	}
+	
+	protected TLCState getS() {
+		return TLCState.Empty;
+	}
+	
+	protected TLCState getT() {
+		return TLCState.Empty;
+	}
 
+	public EvaluateResponse getWatch(final OpDefNode odn) {
+		if (odn == null) {
+			return new EvaluateResponse();
+		} 
+
+		Variable variable;
+		try {
+			variable = tool.eval(() -> {
+				return getVariable(tool.eval(odn.getBody(), getContext(), getS(), getT(), EvalControl.Clear),
+						odn.getName());
+			});
+		} catch (TLCRuntimeException | EvalException | FingerprintException e) {
+			variable = getVariable(new StringValue(e.getMessage() == null ? "" : e.getMessage()), odn.getName());
+		}
+
+		final EvaluateResponse er = new EvaluateResponse();
+		er.setResult(variable.getValue());
+		er.setVariablesReference(variable.getVariablesReference());
+		return er;
+	}
+	
 	protected Object unlazy(final LazyValue lv) {
 		return unlazy(lv, null);
 	}
@@ -492,7 +562,7 @@ public class TLCStackFrame extends StackFrame {
 			return tool.eval(() -> {
 				return lv.eval(tool);
 			});
-		} catch (TLCRuntimeException | EvalException | FingerprintException e) {
+		} catch (TLCRuntimeException | EvalException | FingerprintException | NullPointerException e) {
 			return fallback == null ? e : fallback;
 		}
 	}
@@ -571,10 +641,33 @@ public class TLCStackFrame extends StackFrame {
 			// show something meaningful in the front-end, when an invariant is violated.
 			// Thus, we have to use the visualization that comes with exception, even though
 			// the term "exception" appears in the front-end.
-			eventArguments.setReason("exception");
+			eventArguments.setReason(StoppedEventArgumentsReason.EXCEPTION);
 			eventArguments.setText(this.exception.getMessage().replaceAll("(?m)^@!@!@.*", ""));
+		} else {
+			// DAP mandates non-null reason in StoppedEvent by spec.
+			// Since StoppedEventArguments returned here would be sent in various cases, we just fill empty string as default.
+			eventArguments.setReason("");
 		}
 		return eventArguments;
+	}
+
+	public boolean matches(final TLCStackFrame f) {
+		// Both frames have to be at the same *syntax* level and be part of the same operator definition:
+		// 
+		// Bar ==
+		//     /\ K1:: "SomeExpressionOfBarWithLevelM"
+		// 
+		// Foo ==
+		//     /\ L1:: "SomeExpressionOfFooWithLevelM'
+		//     /\ L2:: n' = Bar  \* Less than level M
+		//     /\ L3:: "SomeExpressionOfFooWithLevelM'
+		//
+		// Stepping over L1 should not take us to K1 but L3.
+		if (node.getTreeNode().getLevel() == f.node.getTreeNode().getLevel()) {
+			return SyntaxTreeNode.getOperatorDefinition(node.getTreeNode()) == SyntaxTreeNode
+					.getOperatorDefinition(f.node.getTreeNode());
+		}
+		return false;
 	}
 
 	public boolean matches(final TLCSourceBreakpoint bp) {
@@ -583,9 +676,7 @@ public class TLCStackFrame extends StackFrame {
 		// is, where do we keep the hit count. A user would select the meaning by
 		// passing e.g. TLCGet("level") > 3 as the hit condition for state-level and a
 		// simple integer for const-level.
-		return bp.getLine() == node.getLocation().beginLine()
-				//TODO why *smaller* than BEGINcolumn?
-				&& bp.getColumnAsInt() <= node.getLocation().beginColumn();
+		return bp.matchesLocation(node.getLocation());
 	}
 
     boolean matches(SemanticNode expr, RuntimeException e) {
@@ -594,5 +685,114 @@ public class TLCStackFrame extends StackFrame {
 
 	public boolean matches(SemanticNode expr) {
 		return node == expr;
+	}
+
+	public boolean isTarget(SemanticNode expr) {
+		return node == expr;
+	}
+
+	public void postHalt(final TLCDebugger tlcDebugger) {
+		// no-op; sub-classes may override.
+	}
+
+	public void preHalt(final TLCDebugger tlcDebugger) {
+		// no-op; sub-classes may override.
+	}
+
+	public CompletableFuture<Void> stepOut(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+
+	public CompletableFuture<Void> stepIn(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+
+	public CompletableFuture<Void> stepOver(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+
+	public CompletableFuture<ContinueResponse> continue_(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(new ContinueResponse());
+	}
+
+	public CompletableFuture<Void> reverseContinue(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+
+	public CompletableFuture<Void> stepBack(final TLCDebugger debugger) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+	
+	public CompletableFuture<Void> gotoState(TLCDebugger debugger, int id) {
+		debugger.setGranularity(Granularity.Formula);
+		debugger.notify();
+		return CompletableFuture.completedFuture(null);
+	}
+
+	public boolean handle(final TLCDebugger debugger) {
+		return false;
+	}
+
+	public EvaluateResponse evaluate(String expression) {
+		if (expression == null) {
+			return new EvaluateResponse();
+		}
+		try {
+			final SpecProcessor proc = tool.getSpecProcessor();
+
+			// Parse the expression.
+			final OpDefNode expr = TLCDebuggerExpression.process(proc, proc.getRootModule(), this.node.getLocation(),
+					expression);
+			if (expr == null) {
+				final EvaluateResponse er = new EvaluateResponse();
+				er.setResult(expression);
+				return er;
+			}
+
+			Context ctxt = getEvaluateContext();
+
+			// Resolve any formal parameters of the expression.
+			for (FormalParamNode p : expr.getParams()) {
+				ctxt = ctxt.cons(p, getContext().lookup(sn -> sn.getName().equals(p.getName())));
+			}
+
+			// Evaluate the expression.
+			final IValue eval = evaluate(expr.getBody(), ctxt);
+
+			// Convert the result to a DAP Variable.
+			final Variable variable = getVariable(eval, expr.getName());
+			final EvaluateResponse er = new EvaluateResponse();
+			er.setResult(variable.getValue());
+			er.setVariablesReference(variable.getVariablesReference());
+			return er;
+		} catch (Exception e) {
+			final Variable variable = getVariable(new StringValue(e.getMessage() == null ? "" : e.getMessage()), expression);
+			final EvaluateResponse er = new EvaluateResponse();
+			er.setResult(variable.getValue());
+			er.setVariablesReference(variable.getVariablesReference());
+			return er;
+		}
+	}
+
+	protected IValue evaluate(SemanticNode expr, Context ctxt) throws Exception {
+		return tool.eval(() -> {
+			return tool.noDebug().eval(expr, ctxt);
+		});
+	}
+	
+	protected Context getEvaluateContext() {
+		return ctxt;
 	}
 }

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Mon 30 Apr 2007 at 13:46:07 PST by lamport
 //      modified on Fri Aug 10 15:10:16 PDT 2001 by yuanyu
@@ -29,8 +30,8 @@ import util.Assert;
 import util.TLAConstants;
 
 public class SubsetValue extends EnumerableValue implements Enumerable {
-  public Value  set;           // SUBSET set
-  protected SetEnumValue pset;
+  public final Value set;      // SUBSET set
+  protected volatile SetEnumValue pset;
 
   /* Constructor */
   public SubsetValue(Value  set) {
@@ -43,17 +44,27 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 	  this.cm = cm;
   }
 
+  public static SubsetValue subset(int... elements) {
+    return new SubsetValue(SetEnumValue.ints(elements));
+  }
+
   @Override
   public final byte getKind() { return SUBSETVALUE; }
 
   @Override
   public int compareTo(Object obj) {
     try {
+      // THEOREM CardPairPowerSetKSubsetLarge ==
+      //   Cardinality({SUBSET (1..64), kSubset(2, 1..64)}) = 2
+      if (obj instanceof KSubsetValue) {
+        // Delegate to obj.compareTo(this), then negate to preserve compareTo's
+        // antisymmetry; signum avoids overflow if the result is Integer.MIN_VALUE.
+        return -Integer.signum(((KSubsetValue) obj).compareTo(this));
+      }
       if (obj instanceof SubsetValue) {
         return this.set.compareTo(((SubsetValue)obj).set);
       }
-      this.convertAndCache();
-      return this.pset.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -63,11 +74,15 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 
   public boolean equals(Object obj) {
     try {
+      // THEOREM PowerSetLargeDiffKSubset ==
+      //   SUBSET (1..64) # kSubset(2, 1..64)
+      if (obj instanceof KSubsetValue) {
+        return obj.equals(this);
+      }
       if (obj instanceof SubsetValue) {
         return this.set.equals(((SubsetValue)obj).set);
       }
-      this.convertAndCache();
-      return this.pset.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -106,7 +121,15 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
       // exponential blowup inherent in generating the power set.
 	  // For KSubsetValue, delegate to the naive implementation that enumerates the
 	  // elements. In other words, don't rewrite if a KSubsetValue is involved.
-	  if (other instanceof SubsetValue && !(other instanceof KSubsetValue) && this.set instanceof Enumerable) {
+	  // THEOREM KZeroInAnyPowerSet ==
+	  //   ASSUME NEW S, NEW T, IsFiniteSet(S)
+	  //   PROVE kSubset(0, S) \subseteq SUBSET T
+	  // THEOREM KSubsetTooLargeInSmallerPowerSet ==
+	  //   kSubset(4, 1..3) \subseteq SUBSET (1..2)
+	  // THEOREM KSubsetNegativeInSmallerPowerSet ==
+	  //   kSubset(-1, 1..3) \subseteq SUBSET (1..2)
+	  if (!(this instanceof KSubsetValue) && other instanceof SubsetValue
+			  && !(other instanceof KSubsetValue) && this.set instanceof Enumerable) {
         final SubsetValue sv = (SubsetValue) other;
         return ((Enumerable) this.set).isSubsetEq(sv.set);
       }
@@ -119,7 +142,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   }
 
   @Override
-  public final boolean isFinite() {
+  public boolean isFinite() {
     try {
       return this.set.isFinite();
     }
@@ -176,9 +199,8 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   @Override
   public final boolean isNormalized() {
     try {
-      return (this.pset != null &&
-        this.pset != SetEnumValue.DummyEnum &&
-        this.pset.isNormalized());
+      final SetEnumValue pset = this.pset;
+      return pset != null && pset.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -189,11 +211,12 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   @Override
   public final Value normalize() {
     try {
-      if (this.pset == null || this.pset == SetEnumValue.DummyEnum) {
+      final SetEnumValue pset = this.pset;
+      if (pset == null) {
         this.set.normalize();
       }
       else {
-        this.pset.normalize();
+        pset.normalize();
       }
       return this;
     }
@@ -207,12 +230,6 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   public final void deepNormalize() {
 	    try {
       set.deepNormalize();
-      if (pset == null) {
-        pset = SetEnumValue.DummyEnum;
-      }
-      else if (pset != SetEnumValue.DummyEnum) {
-        pset.deepNormalize();
-      }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
 	      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -234,28 +251,16 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
 	@Override
 	public final void write(final IValueOutputStream vos) throws IOException {
-		pset.write(vos);
+		convertAndCache().write(vos);
 	}
 
   /* The fingerprint  */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.pset.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -266,8 +271,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.pset.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -275,28 +279,26 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
     }
   }
 
-  protected final void convertAndCache() {
-    if (this.pset == null) {
-      this.pset = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  protected final SetEnumValue convertAndCache() {
+    SetEnumValue pset = this.pset;
+    if (pset == null) {
+      pset = (SetEnumValue) this.toSetEnum();
+      pset.deepNormalize();
+      this.pset = pset;
     }
-    else if (this.pset == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.pset == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.pset == SetEnumValue.DummyEnum) { this.pset = val; }
-      }
-    }
+    return pset;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.pset != null && this.pset != SetEnumValue.DummyEnum) {
-        return this.pset;
+      final SetEnumValue pset = this.pset;
+      if (pset != null) {
+        return pset;
       }
       ValueVec vals = new ValueVec(this.size());
       ValueEnumeration Enum = this.elements();
@@ -304,16 +306,15 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
       while ((elem = Enum.nextElement()) != null) {
         vals.addElement(elem);
       }
-      // For as long as pset.elements() (SubsetValue#elements)
-      // internally calls SubsetValue#elementsNormalized, the
-      // result SetEnumValue here is indeed normalized.
+      // Both enumerators that elements() returns enumerate in the order in
+      // which SetEnumValue#normalize sorts values.
       if (coverage) {cm.incSecondary(vals.size());}
       return new SetEnumValue(vals, true, cm);
   }
 
   /* The string representation  */
   @Override
-  public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
+  public StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
     try {
       boolean unlazy = TLCGlobals.expand;
       try {
@@ -329,17 +330,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
       }
       else {
         sb = sb.append("SUBSET ");
-        if (this.set instanceof IntervalValue) {
-        	// MAK 07/2021:
-			// SUBSET has higher precedence than the .. (infix) operator appearing in
-			// interval definitions (see tla2sany.semantic.BuiltInLevel). Thus, printing
-        	//   SUBSET 1..2
-        	// is wrong because its meaning is
-        	//   ((SUBSET 1)..2)
-        	//
-        	// We can correct this easily here by adding parenthesis:
-        	//   SUBSET (1..2)
-        	//   SUBSET (1+2..42)
+        if (this.set instanceof ParenthesizedSubset) {
         	sb.append(TLAConstants.L_PAREN);
         	sb = this.set.toString(sb, offset, swallow);
         	sb.append(TLAConstants.R_PAREN);
@@ -353,8 +344,8 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
       else { throw e; }
     }
-  }  
-  
+  }
+
   	public Unrank getUnrank(final int kSubset) {
 		// Convert outer set only once.
 		final SetEnumValue convert = (SetEnumValue) set.toSetEnum();
@@ -513,21 +504,23 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 		return new SetEnumValue(new ValueVec(sets), false, cm);
 	}
 	
-	private final ValueEnumeration emptyEnumeration = new ValueEnumeration() {
-		private boolean done = false;
+	private ValueEnumeration emptyEnumeration() {
+		return new ValueEnumeration() {
+			private boolean done = false;
 
-		@Override
-		public void reset() {
-			done = false;
-		}
-		
-		@Override
-		public Value nextElement() {
-			if (done) { return null; }
-			done = true;
-			return new SetEnumValue(cm);
-		}
-	};
+			@Override
+			public void reset() {
+				done = false;
+			}
+
+			@Override
+			public Value nextElement() {
+				if (done) { return null; }
+				done = true;
+				return new SetEnumValue(cm);
+			}
+		};
+	}
 
 	/**
 	 * @see file SubsetValue.tla.
@@ -541,8 +534,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 	final ValueEnumeration elementsNormalized() {
 		final int n = set.size();
 		if (n == 0) {
-			emptyEnumeration.reset();
-			return emptyEnumeration;
+			return emptyEnumeration();
 		}
 		// Only normalized inputs will yield a normalized output. Note that SEV#convert
 		// (unfortunately) enumerates the input. Thus "SUBSET SUBSET 1..10" will result
@@ -617,15 +609,14 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 	 */
 	public final long numberOfKElements(final int k) {
 		final int size = this.set.size();
-		if (k < 0 || size < k || size > 63) {
-			// Size >63 because KElementEnumerator.nextElement() limited to 63 bits
-			// (assert vals.size() == k will be violated).
+		if (k < 0 || size < k) {
+			return 0;
+		}
+		final BigInteger count = Combinatorics.bigChoose(size, Math.min(k, size - k));
+		if (count.bitLength() > Long.SIZE - 1) {
 			throw new IllegalArgumentException(String.format("k=%s and n=%s", k, size));
 		}
-		if (k == 0 || k == size) {
-			return 1;
-		}
-		return Combinatorics.choose(size, k);
+		return count.longValue();
 	}
 	
 	/**
@@ -634,12 +625,16 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 	 * @return
 	 */
 	public final ValueEnumeration kElements(final int k) {
-		if (k < 0 || this.set.size() < k) {
-			throw new IllegalArgumentException();
+		if (k < 0) {
+			return SetEnumValue.EmptySet.elements();
 		}
+		// THEOREM KZeroBaseIndependent ==
+		//   kSubset(0, 1..3) = kSubset(0, 1..4)
 		if (k == 0) {
-			emptyEnumeration.reset();
-			return emptyEnumeration;
+			return emptyEnumeration();
+		}
+		if (this.set.size() < k) {
+			return SetEnumValue.EmptySet.elements();
 		}
 
 		return new KElementEnumerator(k);
@@ -649,40 +644,51 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 		private final ValueVec elems;
 		private final int numKSubsetElems;
 		private final int k;
-		
-		private long index;
+
+		// THEOREM KTwoFourEqDefinition ==
+		//   kSubset(2, 1..4) =
+		//     {s \in SUBSET (1..4) : Cardinality(s) = 2}
+		private final int[] indices;
 		private int cnt;
 
 		public KElementEnumerator(final int k) {
 			this.k = k;
-			
-			this.numKSubsetElems = (int) numberOfKElements(k); 
-			if (numKSubsetElems < 0) {
+
+			final long count = numberOfKElements(k);
+			if (count > Integer.MAX_VALUE) {
 				throw new IllegalArgumentException("Subset too large.");
 			}
+			this.numKSubsetElems = (int) count;
 			
 			final SetEnumValue convert = (SetEnumValue) set.toSetEnum();
 			convert.normalize();
 			elems = convert.elems;
+			indices = new int[k];
 
 			reset();
 		}
 		
 		@Override
 		public void reset() {
-			index = (1L << k) - 1L;
+			for (int i = 0; i < k; i++) {
+				indices[i] = i;
+			}
 			cnt = 0;
 		}
 
-		// see "Compute the lexicographically next bit permutation" at
-		// http://graphics.stanford.edu/~seander/bithacks.html#NextBitPermutation
-		private long nextIndex() {
-			final long oldIdx = this.index;
-
-			final long t = (index | (index - 1L)) + 1L;
-			this.index = t | ((((t & -t) / (index & -index)) >> 1L) - 1L);
-
-			return oldIdx;
+		private void nextIndices() {
+			final int n = elems.size();
+			int i = k - 1;
+			while (i >= 0 && indices[i] == n - k + i) {
+				i--;
+			}
+			if (i < 0) {
+				return;
+			}
+			indices[i]++;
+			for (int j = i + 1; j < k; j++) {
+				indices[j] = indices[j - 1] + 1;
+			}
 		}
 
 		@Override
@@ -692,19 +698,14 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 			}
 			cnt++;
 
-			long bits = nextIndex();
-			final ValueVec vals = new ValueVec(Long.bitCount(bits));
-			for (int i = 0; bits > 0 && i < elems.size(); i++) {
-				// Treat bits as a bitset and add the element of elem at current
-				// position i if the LSB of bits happens to be set.
-				if ((bits & 0x1) > 0) {
-					vals.addElement(elems.elementAt(i));
-				}
-				// ...right-shift zero-fill bits by one afterwards.
-				bits = bits >>> 1;
+			final ValueVec vals = new ValueVec(k);
+			for (int i = 0; i < k; i++) {
+				vals.addElement(elems.elementAt(indices[i]));
 			}
+			nextIndices();
+
 			assert vals.size() == k;
-			return new SetEnumValue(vals, false, cm);
+			return new SetEnumValue(vals, true, cm);
 		}
 		
 		public KElementEnumerator sort() {
@@ -719,7 +720,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 			while ((elem = nextElement()) != null) {
 				vv.addElement(elem);
 			}
-			return new SetEnumValue(vv, false);
+			return new SetEnumValue(vv, true);
 		}
 	}
 
@@ -740,12 +741,13 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
   @Override
   public ValueEnumeration elements() {
     try {
-      if (this.pset == null || this.pset == SetEnumValue.DummyEnum) {
+      final SetEnumValue pset = this.pset;
+      if (pset == null) {
     	  // See note on SetEnumValue#convert for SubsetValue wrt
     	  // the normalized SetEnumValue result.
     	  return elementsNormalized();
       }
-      return this.pset.elements();
+      return pset.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -762,10 +764,9 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
     private BitSet descriptor;
 
     public Enumerator() {
-    	//WARNING! Mutates the outer instance!?
-      set = set.toSetEnum();
+      final SetEnumValue set = (SetEnumValue) SubsetValue.this.set.toSetEnum();
       set.normalize();
-      this.elems = ((SetEnumValue)set).elems;
+      this.elems = set.elems;
       this.descriptor = new BitSet(this.elems.size());
     }
 
@@ -921,7 +922,7 @@ public class SubsetValue extends EnumerableValue implements Enumerable {
 	// LCG with period m = NcK (n choose k) where NcK = n!/k!(n-k)! to pseudo-randomly
 	// generate all values (indices) in the range [0, NcK)) and generating the 
 	// subset for each index with Unrank#subsetAt.
-	// ASSUME tlc2.tool.impl.Tool.PROBABLISTIC = TRUE
+	// ASSUME tlc2.tool.impl.Tool.PROBABILISTIC = TRUE
 	public class RandomSubsetGenerator implements ValueEnumeration {
 		
 		private final int k;

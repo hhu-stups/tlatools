@@ -40,6 +40,10 @@ public class IntValue extends Value {
     }
     return nb + 1;
   }
+  
+  public static IntValue sum(IntValue n, IntValue m) {
+	  return IntValue.gen(n.val + m.val);
+  }
 
   public final int val;
 
@@ -131,7 +135,7 @@ public class IntValue extends Value {
   public final Value takeExcept(ValueExcept ex) {
     try {
       if (ex.idx < ex.path.length) {
-        Assert.fail("Attempted to appy EXCEPT construct to the integer " +
+        Assert.fail("Attempted to apply EXCEPT construct to the integer " +
         Values.ppr(this.toString()) + ".", getSource());
       }
       return ex.value;
@@ -188,18 +192,6 @@ public class IntValue extends Value {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return ((val instanceof IntValue) &&
-        this.val == ((IntValue)val).val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
 	@Override
 	public void write(IValueOutputStream vos) throws IOException {
 		vos.writeByte(INTVALUE);
@@ -233,4 +225,10 @@ public class IntValue extends Value {
     }
   }
 
+	public static Value narrowToIntValue(final long value) {
+	    if ((int)value != value) {
+	    	return ValNegOne;
+	    }
+	    return gen((int) value);
+	}
 }

@@ -179,7 +179,7 @@ public class PcalTranslate {
         int nextCol = 0 ;
         int i = 0 ;
         while (i < vec.size())
-          { TLAToken tok = ((TLAToken) vec.elementAt(i)).Clone() ;
+          { TLAToken tok = new TLAToken((TLAToken) vec.elementAt(i));
             tok.column = nextCol ;
             firstLine.addElement(tok) ;
             nextCol = nextCol + tok.getWidth() + spaces ;
@@ -207,26 +207,26 @@ public class PcalTranslate {
                 TLAToken tok = ((TLAToken) line.elementAt(j));
                 tok.column = nextCol;
                 nextCol = nextCol + tok.getWidth();
-                if (tok.type == TLAToken.BUILTIN && tok.string == "|->") {
+                if (tok.type == TLAToken.BUILTIN && (tok.string.equals("|->") || tok.string.equals("↦"))) {
                     tok.column = tok.column + 1;
                     if (tok.column < 16) tok.column = 16;
                     nextCol = tok.column + 5;
                 }
-                else if (tok.type == TLAToken.BUILTIN && tok.string == "[") {
+                else if (tok.type == TLAToken.BUILTIN && tok.string.equals("[")) {
                     nextCol = nextCol + 1;
                 }
-                else if (tok.type == TLAToken.BUILTIN && tok.string == "]") {
+                else if (tok.type == TLAToken.BUILTIN && tok.string.equals("]")) {
                     tok.column = tok.column + 1;
                     nextCol = nextCol + 1;
                 }
-                else if (tok.type == TLAToken.BUILTIN && tok.string == "<<") {
+                else if (tok.type == TLAToken.BUILTIN && tok.string.equals("<<")) {
                     nextCol = nextCol + 1;
                 }
-                else if (tok.type == TLAToken.BUILTIN && tok.string == ">>") {
+                else if (tok.type == TLAToken.BUILTIN && tok.string.equals(">>")) {
                     tok.column = tok.column + 1;
                     nextCol = nextCol + 1;
                 }
-                else if (tok.type == TLAToken.BUILTIN && tok.string == "\\o") {
+                else if (tok.type == TLAToken.BUILTIN && tok.string.equals("\\o")) {
                     tok.column = tok.column + 1;
                     nextCol = nextCol + 2;
                 }
@@ -295,6 +295,7 @@ public class PcalTranslate {
     /**
      * @deprecated method not used
      */
+    @Deprecated
     private static AST.If IfForLabelIf (TLAExpr test,
                                         Vector unlabThen,
                                         String nextThen,
@@ -675,7 +676,7 @@ public class PcalTranslate {
         }
         AST.LabeledStmt newast = new AST.LabeledStmt();
         Vector pair = 
-                CopyAndExplodeLastStmtWithGoto((Vector) ast.stmts.clone(), 
+                CopyAndExplodeLastStmtWithGoto(new Vector<>(ast.stmts),
                                                next);
         Vector result = new Vector();
         newast.setOrigin(ast.getOrigin()) ;
@@ -789,11 +790,11 @@ public class PcalTranslate {
         /* explode unlabDo */
         String unlabDoNext = (firstLS == null) ? ast.label : firstLS.label ;
         Vector pair1 = 
-                CopyAndExplodeLastStmtWithGoto((Vector) w.unlabDo.clone(),
+                CopyAndExplodeLastStmtWithGoto(new Vector<>(w.unlabDo),
                                                 unlabDoNext);
         /* explode the rest of the statements */
-        Vector rest = (Vector) ast.stmts.clone();
-           // Note: experimentation shows that clone() does a shallow copy, so
+        Vector rest = new Vector<>(ast.stmts);
+           // Note: `rest` is a shallow copy, so
            // the elements of rest are == to the elements of ast.stmts.
         rest.remove(0);
         Vector pair2 = CopyAndExplodeLastStmtWithGoto(rest, next);

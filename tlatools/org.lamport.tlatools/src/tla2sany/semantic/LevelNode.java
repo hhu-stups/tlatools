@@ -3,6 +3,7 @@
 package tla2sany.semantic;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -96,13 +97,21 @@ public int levelChecked   = 0 ;
   * recursively defined operators or functions.                            *
   *************************************************************************/
 
+  /**
+   * Run the level-checking algorithm on this node and all its children.
+   * @param errors A log in which to record any errors which occurred.
+   * @return Whether the level-checking process succeeded.
+   */
+  public boolean levelCheck(Errors errors) {
+    return this.levelCheck(this.levelChecked + 1, errors);
+  }
 
   /**
    * Check whether an expr or opArg is level correct, and if so,
    * calculates the level information for the expression. Returns
    * true iff this is level correct.
    */
-  public boolean levelCheck(int iter) {
+  public boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * This is called for a node n to calculate the level information for   *
     * n and all its descendants.  It should be overridden by each          *
@@ -111,7 +120,7 @@ public int levelChecked   = 0 ;
     *                                                                      *
     * The method returns true iff n and all of its descendants are level   *
     * correct.  However, this value is apparently never used.  Instead,    *
-    * level errors should be reported using errors.addError.               *
+    * level errors should be reported using errors.addMessage.             *
     *                                                                      *
     * To handle recursive definitions, level checking must be performed    *
     * more than once.  To handle this, successive calls are with larger    *
@@ -129,7 +138,7 @@ public int levelChecked   = 0 ;
                  " node not implemented.");
    }
 
-  public boolean levelCheckSubnodes(int iter, LevelNode[] sub) {
+  public boolean levelCheckSubnodes(int iter, LevelNode[] sub, Errors errors) {
     /***********************************************************************
     * Performs levelCheck(iter) for a node whose level information is      *
     * computed by combining the level information from the array sub of    *
@@ -156,7 +165,7 @@ public int levelChecked   = 0 ;
         *    This method is called for such a node only when               *
         *    level-checking a proof.                                       *
         *******************************************************************/
-        this.levelCorrect = sub[i].levelCheck(iter) && this.levelCorrect ;
+        this.levelCorrect = sub[i].levelCheck(iter, errors) && this.levelCorrect ;
         if (this.level < sub[i].getLevel()) {this.level = sub[i].getLevel();};
         this.levelParams.addAll(sub[i].getLevelParams());
         this.levelConstraints.putAll(sub[i].getLevelConstraints());
@@ -328,9 +337,9 @@ public int levelChecked   = 0 ;
 
 
   @Override
-  protected Element getSemanticElement(Document doc, SymbolContext context) {
+  protected Element getSemanticElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       // T.L. abstract method used to add data from subclasses
-      Element e = getLevelElement(doc, context); //SymbolElement.getLevelElement is not supposed to be called
+      Element e = getLevelElement(doc, context, filter); //SymbolElement.getLevelElement is not supposed to be called
       try {
         Element l = appendText(doc,"level",Integer.toString(getLevel()));
         e.insertBefore(l,e.getFirstChild());
@@ -344,8 +353,8 @@ public int levelChecked   = 0 ;
      * T.L. October 2014
      * Abstract method for subclasses of LevelNode to add their information
      * */
-  protected Element getLevelElement(Document doc, SymbolContext context) {
-      throw new UnsupportedOperationException("xml export is not yet supported for: " + getClass() + " with toString: " + toString(100));
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
+      throw new UnsupportedOperationException("xml export is not yet supported for: " + getClass());
     }
 
 }

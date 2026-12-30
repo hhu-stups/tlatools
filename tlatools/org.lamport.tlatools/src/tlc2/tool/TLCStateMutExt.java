@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 15:30:01 PST by lamport
 //      modified on Wed Dec  5 23:18:37 PST 2001 by yuanyu
 
@@ -7,10 +8,14 @@ package tlc2.tool;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
 
 import tla2sany.semantic.OpDeclNode;
 import tla2sany.semantic.SemanticNode;
@@ -23,6 +28,7 @@ import tlc2.value.IValue;
 import tlc2.value.IValueInputStream;
 import tlc2.value.IValueOutputStream;
 import tlc2.value.Values;
+import tlc2.value.impl.Value;
 import util.UniqueString;
 import util.WrongInvocationException;
 
@@ -30,7 +36,7 @@ import util.WrongInvocationException;
  * Attention! Copy of TLCStateMut except for getter/setter and fields callable,
  * predecessor and action.
  */
-public final class TLCStateMutExt extends TLCState implements Cloneable, Serializable {
+public final class TLCStateMutExt extends TLCState implements Serializable {
   private IValue values[];
   private static ITool mytool = null;
 
@@ -69,6 +75,12 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
     mytool = tool;
     viewMap = tool.getViewSpec();
     perms = tool.getSymmetryPerms();
+  }
+  
+  public static ITool resetTool(final ITool tool) {
+	  final ITool old = mytool;
+	  mytool = tool;
+	  return old;
   }
 
   public final TLCState createEmpty() {
@@ -124,9 +136,7 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
   public final TLCState copy() {
     int len = this.values.length;
     IValue[] vals = new IValue[len];
-    for (int i = 0; i < len; i++) {
-      vals[i] = this.values[i];
-    }
+    System.arraycopy(this.values, 0, vals, 0, len);
     return copyExt(new TLCStateMutExt(vals));
   }
 
@@ -164,9 +174,14 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
    * via the state queue. They have to be normalized before adding to
    * the state queue.  We do that here.
    */
+    @Override
 	public final long fingerPrint() {
-		int sz = this.values.length;
+		return fingerPrint(mytool);
+	}
 
+    @Override
+	public final long fingerPrint(final ITool tool) {
+			int sz = this.values.length;
 		// TLC supports symmetry reduction. Symmetry reduction works by defining classes
 		// of symmetrically equivalent states for which TLC only checks a
 		// single representative of the equivalence class (orbit). E.g. in a two
@@ -261,7 +276,7 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
 			if (minVals != this.values) {
 				state = new TLCStateMutExt(minVals);
 			}
-			IValue val = mytool.eval(viewMap, Context.Empty, state);
+			IValue val = tool.eval(viewMap, Context.Empty, state);
 			fp = val.fingerPrint(fp);
 		}
 		return fp;
@@ -352,25 +367,32 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
   
   /* Returns a string representation of this state.  */
   public final String toString(TLCState lastState) {
+		return toString(
+				Arrays.stream(vars).map(o -> o.getName()).collect(Collectors.toList()).toArray(UniqueString[]::new),
+				lastState);
+  }
+  
+  /* Returns a string representation of this state.  */
+  public final String toString(UniqueString[] vars, TLCState lastState) {
     StringBuffer result = new StringBuffer();
     TLCStateMutExt lstate = (TLCStateMutExt)lastState;
 
     int vlen = vars.length;
     if (vlen == 1) {
-      UniqueString key = vars[0].getName();
+      UniqueString key = vars[0];
       IValue val = this.lookup(key);
       IValue lstateVal = lstate.lookup(key);
-      if (!lstateVal.equals(val)) {
+      if (!isUnchanged(lstateVal, val)) {
 	result.append(key.toString());
 	result.append(" = " + Values.ppr(val) + "\n");
       }
     }
     else {
       for (int i = 0; i < vlen; i++) {
-	UniqueString key = vars[i].getName();
+	UniqueString key = vars[i];
 	IValue val = this.lookup(key);
 	IValue lstateVal = lstate.lookup(key);
-	if (!lstateVal.equals(val)) {
+	if (!isUnchanged(lstateVal, val)) {
 	  result.append("/\\ ");
 	  result.append(key.toString());
 	  result.append(" = " + Values.ppr(val) + "\n");
@@ -446,4 +468,29 @@ public final class TLCStateMutExt extends TLCState implements Cloneable, Seriali
 	public void setCallable(Callable<?> f) {
 		this.callable = f;
 	}
+
+	  private Map<Integer, Value> cache = new HashMap<>(0);
+	  
+		public Value getCached(final int key) {
+			if (cache == null) {
+				return null;
+			}
+			return cache.get(key);
+		}
+
+		public Value setCached(final int key, final Value value) {
+			if (cache == null) {
+				cache = new HashMap<>(0);
+			}
+			cache.put(key, value);
+			return value;
+		}
+
+		@Override
+		public TLCState evalStateLevelAlias() {
+			// We are passing TLCState.Empty to the evalAlias method, which will result in
+			// evalAlias returning this if the alias is an action-level formula, without
+			// raising an error.
+			return mytool.evalAlias(this, TLCState.Empty);
+		}
 }

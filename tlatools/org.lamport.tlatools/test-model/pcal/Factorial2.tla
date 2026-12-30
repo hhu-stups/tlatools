@@ -32,10 +32,10 @@ Factorial Algorithm with 2 procedures
   end algorithm
 ***************************************************************************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-7a6949afa2a72d41ea8a9ba97e423c98
-VARIABLES result, pc, stack, arg1, u, arg2, u2
+\* BEGIN TRANSLATION (chksum(pcal) = "d9439ef1" /\ chksum(tla) = "a3f16e6a")
+VARIABLES pc, result, stack, arg1, u, arg2, u2
 
-vars == << result, pc, stack, arg1, u, arg2, u2 >>
+vars == << pc, result, stack, arg1, u, arg2, u2 >>
 
 Init == (* Global variables *)
         /\ result = 1
@@ -125,7 +125,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-6c949f27864a3ffc1d874b0a64419ab7
+\* END TRANSLATION
 
 
 Invariant == result \in Nat

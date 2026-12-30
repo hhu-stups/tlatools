@@ -14,14 +14,15 @@ import java.util.Hashtable;
 
 import tla2sany.explorer.ExploreNode;
 import tla2sany.explorer.ExplorerVisitor;
-import tla2sany.st.Location;
+import tla2sany.parser.SyntaxTreeNode;
+import tla2sany.semantic.BuiltInOperators.BuiltInOperator;
 import tla2sany.utilities.Strings;
 import tla2sany.utilities.Vector;
 import util.UniqueString;
 
 // A context contains def/declNodes only.
 // Implements a simple context for symbol decls and defs. Also
-// supports the intial (or global) context of built-in operators.
+// supports the initial (or global) context of built-in operators.
 
 // The pair construct is used to maintain a linked list of
 // definitions.  This in turn will allow the extraction of a full
@@ -29,7 +30,7 @@ import util.UniqueString;
 
 // Merging: different forms of merging should be offered, depending
 // what is being merged.  We always start with a clone of the
-// initialContext.  Alterwards, we can Extend or Instantiate.  In one
+// initialContext.  Afterwards, we can Extend or Instantiate.  In one
 // case, we import defs and decls; in the other, only defs; but we
 // need to keep track of substitutions.
 
@@ -76,7 +77,7 @@ public class Context implements ExploreNode {
      *   \A i \in 1..n : List(reversePairList())[i].info =
      *                      List(this)[n-i+1].info
      */
-    public Pair reversePairList() {
+    private Pair reversePairList() {
         Pair curResult = new Pair(null, this.info) ;
         Pair nextOriginal = this.link  ;
         while (nextOriginal != null) {
@@ -123,14 +124,13 @@ public class Context implements ExploreNode {
     }*/
   }
 
-  private static Context initialContext = new Context(null, new Errors());
+  private static Context initialContext = new Context(null);
                                       // the one, static unique Context with builtin operators
                                       // null ModuleTable arg because this is shared by all modules
 
   private ExternalModuleTable exMT;   // The external ModuleTable that this context's SymbolTable
-                                      // belongs to is null for global contex shared by all modules.
+                                      // belongs to is null for global context shared by all modules.
 
-  private Errors         errors;      // Object in which to register errors
   private Hashtable<Object, Pair>      table;       // Mapping from symbol name to Pair's that include SymbolNode's
   private Pair           lastPair;    // Pair added last to the this.table
 
@@ -138,10 +138,9 @@ public class Context implements ExploreNode {
    * exMT is the ExternalModuleTable containing the module whose
    * SymbolTable this Context is part of (or null).
    */
-  public Context(ExternalModuleTable mt, Errors errs) {
+  public Context(ExternalModuleTable mt) {
     table = new Hashtable<>();
     this.exMT = mt;
-    this.errors = errs;
     this.lastPair = null;
   }
 
@@ -151,7 +150,8 @@ public class Context implements ExploreNode {
    * of a spec.
    */
   public static void reInit() {
-    initialContext =  new Context(null, new Errors()); // null because outside of any module
+    initialContext = new Context(null); // null because outside of any module
+    initialize();
   }
 
   /**
@@ -173,15 +173,20 @@ public class Context implements ExploreNode {
 		return false;
 	}
 
-  public Errors getErrors() { return errors; }
-
-  // Adds a symbol to the (unique) initialContext; aborts if already there
-  public static void addGlobalSymbol(UniqueString name, SymbolNode sn, Errors errors)
-  throws AbortException {
-    if (initialContext.getSymbol(name) != null) {
-      errors.addAbort(Location.nullLoc,
-		      "Error building initial context: Multiply-defined builtin operator " +
-		      name + " at " + sn, false );
+  /**
+   * Adds a symbol to the initial context.
+   *
+   * @param name The name of the operator.
+   * @param sn Various operator properties.
+   * @throws RuntimeException if symbol has already been defined, but since
+   *         this is only ever called from static initialization code that
+   *         should never happen.
+   */
+  private static void addGlobalSymbol(UniqueString name, SymbolNode sn) {
+    if (initialContext.occurSymbol(name)) {
+      throw new RuntimeException(
+        "Error building initial context: Multiply-defined builtin operator " +
+        name + " at " + sn );
     }
     else {
       initialContext.addSymbolToContext( name, sn );
@@ -225,7 +230,7 @@ public class Context implements ExploreNode {
    * Returns Enumeration of the elements of the Hashtable "Table",
    * which are pair of the form (Pair link, SymbolNode sn)
    */
-  public Enumeration<Pair> content() {
+  Enumeration<Pair> content() {
     return table.elements();
   }
 
@@ -241,13 +246,13 @@ public class Context implements ExploreNode {
    * Returns a Vector of those SymbolNodes in this Context that are
    * instances of class "template" (or one of its subclasses)
    */
-  public Vector<SymbolNode> getByClass( Class<?> template ) {
-    Vector<SymbolNode> result = new Vector<>();
+  public <T> Vector<T> getByClass(Class<T> template) {
+    final Vector<T> result = new Vector<>();
     Enumeration<Pair> list = table.elements();
     while (list.hasMoreElements()) {
       Pair elt = list.nextElement();
       if (template.isInstance(elt.info)) {
-        result.addElement( elt.info );
+        result.addElement(template.cast(elt.info));
       }
     }
     return result;
@@ -263,7 +268,7 @@ public class Context implements ExploreNode {
       // Class template = OpDefNode.class;
     Pair nextPair = lastPair;
 
-    Vector<OpDefNode> result = new Vector<>();
+    final Vector<OpDefNode> result = new Vector<>();
     while (nextPair != null) {
       if ( nextPair.info instanceof OpDefNode &&     // true for superclasses too.
            ((OpDefNode)nextPair.info).getKind() != ASTConstants.ModuleInstanceKind &&
@@ -284,7 +289,7 @@ public class Context implements ExploreNode {
       // Class template = ThmOrAssumpDefNode.class;
     Pair nextPair = lastPair;
 
-    Vector<ThmOrAssumpDefNode> result = new Vector<>();
+    final Vector<ThmOrAssumpDefNode> result = new Vector<>();
     while (nextPair != null) {
       if ( nextPair.info instanceof ThmOrAssumpDefNode)
         { result.addElement( (ThmOrAssumpDefNode)(nextPair.info) );} ;
@@ -296,49 +301,48 @@ public class Context implements ExploreNode {
   /**
    * Returns vector of OpDeclNodes that represent CONSTANT declarations
    */
-  public Vector<SemanticNode> getConstantDecls() {
+  public Vector<OpDeclNode> getConstantDecls() {
     Class<? extends SemanticNode> templateClass = OpDeclNode.class;
     Enumeration<Pair> list = table.elements();
 
-    Vector<SemanticNode> result = new Vector<>();
+    final Vector<OpDeclNode> result = new Vector<>();
     while (list.hasMoreElements()) {
       Pair elt = list.nextElement();
       if (templateClass.isInstance(elt.info) &&     // true for superclasses too.
          ((OpDeclNode)elt.info).getKind() == ASTConstants.ConstantDeclKind  )
-        result.addElement( (SemanticNode)(elt.info) );
+        result.addElement( (OpDeclNode)(elt.info) );
 
     }
     return result;
   }
 
-  /* Returns vector of OpDeclNodes that represent CONSTANT declarations  */
-  public Vector<SemanticNode> getVariableDecls() {
+  /* Returns vector of OpDeclNodes that represent VARIABLE declarations  */
+  public Vector<OpDeclNode> getVariableDecls() {
     Class<? extends SemanticNode> templateClass = OpDeclNode.class;
     Enumeration<Pair> list = table.elements();
 
-    Vector<SemanticNode> result = new Vector<>();
+    final Vector<OpDeclNode> result = new Vector<>();
     while (list.hasMoreElements()) {
       Pair elt = list.nextElement();
       if (templateClass.isInstance(elt.info) &&     // true for superclasses too.
            ((OpDeclNode)elt.info).getKind() == ASTConstants.VariableDeclKind  )
-        result.addElement( (SemanticNode)(elt.info) );
+        result.addElement( (OpDeclNode)(elt.info) );
     }
     return result;
   }
 
   /**
-   * Returns a Vector of those SymbolNodes in this Context that are
-   * instances of class ModuleNode
+   * Returns a Vector {@link ModuleNode} instances in this context.
    */
-  public Vector<SemanticNode> getModDefs() {
+  public Vector<ModuleNode> getModDefs() {
     Class<? extends SemanticNode> template = ModuleNode.class;
     Enumeration<Pair> list = table.elements();
 
-    Vector<SemanticNode> result = new Vector<>();
+    final Vector<ModuleNode> result = new Vector<>();
     while (list.hasMoreElements()) {
       Pair elt = list.nextElement();
       if (template.isInstance(elt.info))    // true for superclasses too.
-        result.addElement( (SemanticNode)(elt.info) );
+        result.addElement( (ModuleNode)(elt.info) );
     }
     return result;
   }
@@ -363,7 +367,7 @@ public class Context implements ExploreNode {
    * 
    * Note that the return value is never used in our code base. (2020.03.06)
    */
-	public boolean mergeExtendContext(final Context ct) {
+	public boolean mergeExtendContext(final Context ct, Errors errors) {
 		if (ct.lastPair == null) {
 			// If the context represents an inner module that defines no EXTENDS, ct.lastPair will be null
 			return true;
@@ -404,15 +408,24 @@ public class Context implements ExploreNode {
 						// a LOCAL INSTANCE. Previously, it always added the warning.
 						if (symbol.getClass() == sn.getClass()) {
 							if (!symbol.sameOriginallyDefinedInModule(sn)) {
-								errors.addWarning(sn.getTreeNode().getLocation(),
-										"Warning: the " + kindOfNode(symbol) + " of '" + sName.toString()
-												+ "' conflicts with \nits " + kindOfNode(symbol) + " at "
-												+ symbol.getTreeNode().getLocation() + ".");
+								errors.addMessage(
+										ErrorCode.EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+										sn.getTreeNode().getLocation(),
+										"Warning: the %s of '%s' conflicts with \nits %s at %s.",
+										kindOfNode(symbol),
+										sName.toString(),
+										kindOfNode(symbol),
+										symbol.getTreeNode().getLocation());
 							}
 						} else {
-							errors.addError(sn.getTreeNode().getLocation(),
-									"The " + kindOfNode(symbol) + " of '" + sName.toString() + "' conflicts with \nits "
-											+ kindOfNode(symbol) + " at " + symbol.getTreeNode().getLocation() + ".");
+							errors.addMessage(
+									ErrorCode.EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT,
+									sn.getTreeNode().getLocation(),
+									"The %s of '%s' conflicts with \nits %s at %s.",
+									kindOfNode(sn),
+									sName.toString(),
+									kindOfNode(symbol),
+									symbol.getTreeNode().getLocation());
 
 //                               "Incompatible multiple definitions of symbol '" +
 //                               sName.toString() +
@@ -440,7 +453,7 @@ public class Context implements ExploreNode {
    * linked-list of Pairs starting from this.lastpair.
    */
   public Context duplicate(ExternalModuleTable exMT) {    // Added argument exMT (DRJ)
-    Context dup       = new Context(exMT, errors);
+    Context dup       = new Context(exMT);
     Pair    p         = this.lastPair;
     Pair    current   = null;
     boolean firstTime = true;
@@ -467,7 +480,7 @@ public class Context implements ExploreNode {
    */
   public String levelDataToString() { return "Dummy level string"; }
 
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     return "Please use Context.getContextEntryStringVector()" +
       " instead of Context.toString()";
   }
@@ -478,10 +491,10 @@ public class Context implements ExploreNode {
   * When trying to use SANY's -d (debug) option, this method throws a      *
   * NullPointerException if the spec has an inner module.  See the         *
   * comment in the walkGraph method of this file for a bit more            *
-  * information.                                                           *
+  * information.                                                           
   *************************************************************************/
-  public Vector<String> getContextEntryStringVector(int depth, boolean b) {
-    Vector<String> ctxtEntries = new Vector<>(100);  // vector of Strings
+  public Vector<String> getContextEntryStringVector(int depth, boolean b, Errors errors) {
+    final Vector<String> ctxtEntries = new Vector<>(100);
     Context naturalsContext =
                exMT.getContext(UniqueString.uniqueStringOf("Naturals"));
 
@@ -499,7 +512,7 @@ public class Context implements ExploreNode {
         SymbolNode symbNode  = ((Pair)(table.get(key))).info;
 	ctxtEntries.addElement("\nContext Entry: " + key.toString() + "  "
                     + String.valueOf(((SemanticNode)symbNode).myUID).toString() + " "
-                    + Strings.indentSB(2,(symbNode.toString(depth-1))));
+                    + Strings.indentSB(2,(symbNode.toString(depth-1, errors))));
       }
       p = p.link;
     }
@@ -553,4 +566,17 @@ public class Context implements ExploreNode {
   /*public Element export(Document doc) {
     return getContextSymbolEnumeration().export(doc);
   }*/
+
+  /**
+   * Load all built-in operators into the initial context.
+   */
+  private static void initialize() {
+    for (BuiltInOperator op : BuiltInOperators.Properties) {
+      Context.addGlobalSymbol(op.Name, new OpDefNode(op));
+    }
+  }
+
+  static {
+    initialize();
+  }
 }

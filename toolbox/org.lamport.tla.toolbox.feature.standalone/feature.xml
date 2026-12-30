@@ -43,10 +43,6 @@
          version="0.0.0"/>
 
    <includes
-         id="org.lamport.tla.toolbox.feature.jnlp"
-         version="0.0.0"/>
-
-   <includes
          id="org.lamport.tla.toolbox.feature.branding"
          version="0.0.0"/>
 
@@ -67,10 +63,6 @@
          version="0.0.0"/>
 
    <includes
-         id="org.lamport.openjdk.feature"
-         version="0.0.0"/>
-
-   <includes
          id="org.eclipse.ecf.core.feature"
          version="0.0.0"/>
 
@@ -87,27 +79,11 @@
          version="0.0.0"/>
 
    <includes
-         id="org.eclipse.ecf.filetransfer.httpclient45.feature"
-         version="0.0.0"/>
-
-   <includes
          id="org.eclipse.ecf.filetransfer.ssl.feature"
          version="0.0.0"/>
 
    <includes
-         id="org.lamport.tla.toolbox.feature.jclouds"
-         version="0.0.0"/>
-
-   <includes
-         id="org.apache.jclouds.feature"
-         version="0.0.0"/>
-
-   <includes
          id="com.abstratt.eclipsegraphviz.feature"
-         version="0.0.0"/>
-
-   <includes
-         id="org.eclipse.recommenders.news.rcp.feature"
          version="0.0.0"/>
 
    <plugin
@@ -203,16 +179,6 @@
          unpack="false"/>
 
    <plugin
-         id="org.eclipse.core.net.linux.x86_64"
-         os="linux"
-         arch="x86_64"
-         download-size="0"
-         install-size="0"
-         version="0.0.0"
-         fragment="true"
-         unpack="false"/>
-
-   <plugin
          id="org.eclipse.core.net.win32.x86_64"
          os="win32"
          arch="x86_64"
@@ -286,20 +252,6 @@
          unpack="false"/>
 
    <plugin
-         id="com.google.guava"
-         download-size="0"
-         install-size="0"
-         version="15.0.0.v201403281430"
-         unpack="false"/>
-
-   <plugin
-         id="com.google.guava"
-         download-size="0"
-         install-size="0"
-         version="21.0.0.v20170206-1425"
-         unpack="false"/>
-
-   <plugin
          id="org.eclipse.mylyn.commons.ui"
          download-size="0"
          install-size="0"
@@ -324,15 +276,7 @@
          id="org.eclipse.jdt.annotation"
          download-size="0"
          install-size="0"
-         version="1.1.500.v20200407-1355"
-         unpack="false"/>
-
-   <plugin
-         id="org.lamport.tla.toolbox.rss"
-         download-size="0"
-         install-size="0"
          version="0.0.0"
-         fragment="true"
          unpack="false"/>
 
    <plugin

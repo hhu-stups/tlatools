@@ -3,6 +3,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -51,7 +52,7 @@ public class FormalParamNode extends SymbolNode {
 
   public final ModuleNode getModuleNode() { return this.moduleNode; }
 
-  public final boolean match( OpApplNode test, ModuleNode mn ) {
+  public final boolean match( OpApplNode test, ModuleNode mn, Errors errors ) {
     /***********************************************************************
     * True iff the current object has the same arity as the node operator  *
     * of the OpApplNode test.                                              *
@@ -71,7 +72,7 @@ public class FormalParamNode extends SymbolNode {
 //  private HashSet levelParams;
 
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (levelChecked == 0) {
       /*********************************************************************
       * There's never any need to do this more than once.                  *
@@ -126,17 +127,17 @@ public class FormalParamNode extends SymbolNode {
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     return ("\n*FormalParamNode: " + this.getName().toString() +
-	    "  " + super.toString(depth) + "  arity: " + arity);
+	    "  " + super.toString(depth, errors) + "  arity: " + arity);
   }
 
   protected String getNodeRef() {
     return "FormalParamNodeRef";
   }
 
-  protected Element getSymbolElement(Document doc, SymbolContext context) {
+  protected Element getSymbolElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("FormalParamNode");
     e.appendChild(appendText(doc,"uniquename",getName().toString()));
     e.appendChild(appendText(doc,"arity",Integer.toString(getArity())));

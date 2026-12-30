@@ -5,19 +5,31 @@ package tla2sany.modanalyzer;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Hashtable;
+import java.util.List;
 import java.util.Set;
 
 import pcal.Validator;
 import pcal.Validator.ValidationResult;
+import tla2sany.drivers.SemanticException;
+import tla2sany.output.SanyOutput;
+import tla2sany.parser.ParseException;
 import tla2sany.semantic.AbortException;
+import tla2sany.semantic.ErrorCode;
 import tla2sany.semantic.Errors;
+import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExternalModuleTable;
 import tla2sany.semantic.ModuleNode;
+import tla2sany.semantic.OpDefNode;
+import tla2sany.st.Location;
 import tla2sany.st.TreeNode;
 import tla2sany.utilities.Vector;
+import tlc2.tool.Action;
+import tlc2.tool.Defns;
+import tlc2.tool.impl.SpecProcessor;
 import util.FileUtil;
 import util.FilenameToStream;
 import util.NamedInputStream;
@@ -40,10 +52,12 @@ public class SpecObj
     // it includes ModuleNode's for the root module, and for all modules
     // that it depends on directly or indirectly by EXTENDS or INSTANCE
 
-    public Vector semanticAnalysisVector = new Vector();
-    // Stack of units parsed, in the order in which semantic analysis
-    // must be done, i.e. if MODULE A references B, A is lower
-    // on the stack. The same module name can occur multiple times.
+    /**
+     * Stack of units parsed, in the order in which semantic analysis
+     * must be done, i.e. if MODULE A references B, A is lower
+     * on the stack. The same module name can occur multiple times.
+     */
+    public final Vector<String> semanticAnalysisVector = new Vector<>();
 
     public Hashtable<String, ParseUnit> parseUnitContext = new Hashtable<String, ParseUnit>();
     // Holds all known ParseUnit objects, i.e external, top-level
@@ -87,18 +101,10 @@ public class SpecObj
     // The String name of rootModule, unknown until rootParseUnit is parsed,
     // although it is supposed to be closely related to the file name
 
-    public Errors initErrors = new Errors();
-    // The Errors object for reporting errors that happen at initialization
-    // time.
-
     public Errors parseErrors = new Errors();
     // The Errors object for reporting errors that occur during parsing,
     // including the retrieval of files (ParseUnits) for extention and
     // instantiation or the root and their extentions and instantiations, etc.
-
-    private Errors globalContextErrors = new Errors();
-    // The Errors object for reporting errors in creating the global
-    // context from the file that stores it.
 
     public Errors semanticErrors = new Errors();
     // The Errors object for reporting errors discovered during semantic
@@ -113,6 +119,7 @@ public class SpecObj
      * @deprecated please use the {@link SpecObj#SpecObj(String, FilenameToStream)} 
      * with <code>null</code> as a second argument
      */
+    @Deprecated
     public SpecObj(String pfn)
     {
         this(pfn, null);
@@ -182,39 +189,11 @@ public class SpecObj
     }
 
     /**
-     * Returns Errors object produced during initialization of the FrontEnd.
-     * Should never be interesting.
-     */
-    public final Errors getInitErrors()
-    {
-        return initErrors;
-    }
-
-    /**
      * Returns Errors object containing errors found during parsing.
      */
     public final Errors getParseErrors()
     {
         return parseErrors;
-    }
-
-    /**
-     * Returns Errors object containing errors found while parsing the
-     * built-in operator and synonym tables.  Should never be interesting.
-     * 
-     * The above appears to be Simon's comment, and it is wrong.  Global
-     * context errors include cases where two EXTENDed modules contain
-     * conflicting definitions or declarations of the same operator.   These
-     * errors probably used to get put here in Yuan's code.  They are not
-     * being put there in Simon's rewriting.  As a result, they were getting
-     * lost--in the sense of not being put anywhere where the Toolbox could
-     * find them.  This was corrected by LL and Dan on 23 Oct 2009 by adding
-     * a call of spec.setGlobalContextErrors to SANY.frontEndSemanticAnalysis.
-     *  
-     */
-    public final Errors getGlobalContextErrors()
-    {
-        return globalContextErrors;
     }
 
     /**
@@ -249,19 +228,6 @@ public class SpecObj
         return moduleRelationshipsSpec;
     }
 
-    // Prints the context of one ParseUnit
-    public final void printParseUnitContext()
-    {
-        Enumeration<String> enumerate = parseUnitContext.keys();
-
-        ToolIO.out.println("parseUnitContext =");
-        while (enumerate.hasMoreElements())
-        {
-            String key = enumerate.nextElement();
-            ToolIO.out.println("  " + key + "-->" + ((ParseUnit) parseUnitContext.get(key)).getName());
-        }
-    }
-
     // This method looks up a ParseUnit "name" in the parseUnitContext
     // table. If it is not found, then the corresponding file is looked
     // up in the file system and parsed, and a new ParseUnit is created
@@ -271,7 +237,7 @@ public class SpecObj
     // module in the ParseUnit created is the name of the entire
     // SpecObj. Returns the ParseUnit found or created. Aborts if
     // neither happens.
-    private final ParseUnit findOrCreateParsedUnit(String name, Errors errors, boolean firstCall) throws AbortException
+    protected ParseUnit findOrCreateParsedUnit(String name, Errors errors, boolean firstCall, SanyOutput out) throws AbortException
     {
         ParseUnit parseUnit;
 
@@ -311,14 +277,28 @@ public class SpecObj
                 * produces this error.  Hopefully, we can use this to attach a     *
                 * location to the error message.                                   *
                 *******************************************************************/
-                errors.addAbort("Cannot find source file for module " + name +
-                        ((nextExtenderOrInstancerModule == null) ? "" : " imported in module " + nextExtenderOrInstancerModule.getName()) + ".");
+                if (nextExtenderOrInstancerModule == null) {
+                  throw errors.addMessage(
+                      ErrorCode.MODULE_FILE_CANNOT_BE_FOUND,
+                      Location.nullLoc,
+                      "Cannot find source file for module %s",
+                      name
+                  );
+                } else {
+                  throw errors.addMessage(
+                      ErrorCode.MODULE_FILE_CANNOT_BE_FOUND,
+                      Location.moduleLocation(nextExtenderOrInstancerModule.getName()),
+                      "Cannot find source file for module %s imported in module %s.",
+                      name,
+                      nextExtenderOrInstancerModule.getName()
+                  );
+                }
             }
         }
 
         // Actually parse the file named in "parseUnit" (or no-op if it
         // has already been parsed)
-        parseUnit.parseFile(errors, firstCall, name, rootParseUnit);
+        parseUnit.parseFile(errors, firstCall, name, rootParseUnit, out);
 
         return parseUnit;
         // return a non-null "parseUnit" iff named module has been found,
@@ -331,20 +311,20 @@ public class SpecObj
     // Vector than B.
     private void calculateDependencies(ParseUnit currentParseUnit)
     {
-        Vector extendees = currentParseUnit.getExtendees();
-        Vector instancees = currentParseUnit.getInstancees();
+        final Vector<ParseUnit> extendees = currentParseUnit.getExtendees();
+        final Vector<ParseUnit> instancees = currentParseUnit.getInstancees();
 
         // Make sure all extendees of currentModule are in the semanticAnalysisVector
         for (int i = 0; i < extendees.size(); i++)
         {
-            calculateDependencies((ParseUnit) extendees.elementAt(i));
+            calculateDependencies(extendees.elementAt(i));
         }
 
         // And then make sure all instancees of currentModule are in the
         // semanticAnalysisVector
         for (int i = 0; i < instancees.size(); i++)
         {
-            calculateDependencies((ParseUnit) instancees.elementAt(i));
+            calculateDependencies(instancees.elementAt(i));
         }
 
         // Then put self in the Vector, if not already there
@@ -358,14 +338,14 @@ public class SpecObj
     // Converts a Vector of ParseUnits to a string representing a
     // circular chain of references, for purposes of the error message
     // in nonCircularityBody method below.
-    private String pathToString(Vector path)
+    private String pathToString(final Vector<ParseUnit> path)
     {
         String ret = "";
         for (int i = 0; i < path.size(); i++)
         {
-            ret += ((ParseUnit) path.elementAt(i)).getFileName() + " --> ";
+            ret += path.elementAt(i).getFileName() + " --> ";
         }
-        return ret + ((ParseUnit) path.elementAt(0)).getFileName();
+        return ret + path.elementAt(0).getFileName();
     }
 
     // This method determines whether the there is any circularity
@@ -374,7 +354,7 @@ public class SpecObj
     private void nonCircularityTest(ParseUnit parseUnit, Errors errors) throws AbortException
     {
         Set<ParseUnit> alreadyVisited = new HashSet<ParseUnit>();
-        Vector circularPath = new Vector();
+        final Vector<ParseUnit> circularPath = new Vector<>();
 
         circularPath.addElement(parseUnit);
         nonCircularityBody(parseUnit, parseUnit, errors, alreadyVisited, circularPath);
@@ -387,7 +367,7 @@ public class SpecObj
     // used to prevent searching paths through the same candidate
     // multiple times.
     private void nonCircularityBody(ParseUnit parseUnit, ParseUnit candidate, Errors errors, Set<ParseUnit> alreadyVisited,
-            Vector circularPath) throws AbortException
+            final Vector<ParseUnit> circularPath) throws AbortException
     {
         // If we have already checked for circularities through this
         // parseUnit, just return
@@ -398,20 +378,23 @@ public class SpecObj
 
         // Vector referencees holds ParseUnits either extended by or
         // instanced by "candidate"
-        Vector referencees = candidate.getExtendees();
+        final Vector<ParseUnit> referencees = candidate.getExtendees();
         referencees.appendNoRepeats(candidate.getInstancees());
 
         for (int i = 0; i < referencees.size(); i++)
         {
-            ParseUnit referencee = (ParseUnit) referencees.elementAt(i);
+            ParseUnit referencee = referencees.elementAt(i);
             // See if our search has reached "parseUnit";
             // if so, we have a circularity
             if (referencee == parseUnit)
             {
                 // Circularity detected
-                errors.addAbort("Circular dependency among .tla files; " + "dependency cycle is:\n\n  "
-                        + pathToString(circularPath));
-
+                throw errors.addMessage(
+                    ErrorCode.MODULE_DEPENDENCIES_ARE_CIRCULAR,
+                    Location.nullLoc,
+                    "Circular dependency among .tla files; dependency cycle is:\n\n  %s",
+                    pathToString(circularPath)
+                );
             } else
             {
                 circularPath.addElement(referencee);
@@ -444,7 +427,7 @@ public class SpecObj
     // table calling the recursive method below
     private boolean findNextUnresolvedExtention(ModulePointer currentModule)
     {
-        HashSet alreadyVisited = new HashSet();
+        HashSet<ModulePointer> alreadyVisited = new HashSet<>();
         return findNextUnresolvedExtentionBody(currentModule, alreadyVisited);
     }
 
@@ -453,7 +436,7 @@ public class SpecObj
     // yet unresolved, if any, and set "nextParseUnit" to its name.
     // Return false iff there are no more unresolved EXTENDS names in
     // the entire specification.
-    private boolean findNextUnresolvedExtentionBody(ModulePointer currentModule, HashSet alreadyVisited)
+    private boolean findNextUnresolvedExtentionBody(ModulePointer currentModule, HashSet<ModulePointer> alreadyVisited)
     {
         if (alreadyVisited.contains(currentModule))
         {
@@ -463,18 +446,18 @@ public class SpecObj
         alreadyVisited.add(currentModule);
 
         ModuleContext currentContext = currentModule.getContext();
-        Vector extendees = currentModule.getNamesOfModulesExtended();
-        Vector instancees = currentModule.getNamesOfModulesInstantiated();
+        final Vector<String> extendees = currentModule.getNamesOfModulesExtended();
+        final Vector<String> instancees = currentModule.getNamesOfModulesInstantiated();
 
         // for all of the modules named as extendees of the current
         // module, but which may or not be resolved yet
         for (int i = 0; i < extendees.size(); i++)
         {
             // if one of them is unresolved
-            if (currentContext.resolve((String) extendees.elementAt(i)) == null)
+            if (currentContext.resolve(extendees.elementAt(i)) == null)
             {
                 // then it is the next unresolved extention; return it
-                nextParseUnitName = (String) extendees.elementAt(i);
+                nextParseUnitName = extendees.elementAt(i);
                 nextExtenderOrInstancerModule = currentModule;
                 extentionFound = true;
                 return true;
@@ -486,7 +469,7 @@ public class SpecObj
         for (int i = 0; i < extendees.size(); i++)
         {
             // by recursive invocation of this method on the extendees
-            if (findNextUnresolvedExtentionBody(currentContext.resolve((String) extendees.elementAt(i)), alreadyVisited))
+            if (findNextUnresolvedExtentionBody(currentContext.resolve(extendees.elementAt(i)), alreadyVisited))
             {
                 extentionFound = true;
                 return true;
@@ -498,10 +481,10 @@ public class SpecObj
         for (int i = 0; i < instancees.size(); i++)
         {
             // if this instancee has been resolved
-            if (currentContext.resolve((String) instancees.elementAt(i)) != null)
+            if (currentContext.resolve(instancees.elementAt(i)) != null)
             {
                 // check by recursive invocation of this method on the instancees
-                if (findNextUnresolvedExtentionBody(currentContext.resolve((String) instancees.elementAt(i)),
+                if (findNextUnresolvedExtentionBody(currentContext.resolve(instancees.elementAt(i)),
                         alreadyVisited))
                 {
                     extentionFound = true;
@@ -513,10 +496,10 @@ public class SpecObj
         // Finally, see if any of "currentModule"'s inner modules (or any
         // they extend or instance) have any unresolved extentions by
         // invoking this method recursively on them.
-        Vector innerModules = currentModule.getDirectInnerModules();
+        final Vector<ModulePointer> innerModules = currentModule.getDirectInnerModules();
         for (int i = 0; i < innerModules.size(); i++)
         {
-            if (findNextUnresolvedExtentionBody((ModulePointer) innerModules.elementAt(i), alreadyVisited))
+            if (findNextUnresolvedExtentionBody(innerModules.elementAt(i), alreadyVisited))
             {
                 extentionFound = true;
                 return true;
@@ -532,7 +515,7 @@ public class SpecObj
     // table calling the recursive method below
     private boolean findNextUnresolvedInstantiation(ModulePointer currentModule)
     {
-        HashSet alreadyVisited = new HashSet();
+        HashSet<ModulePointer> alreadyVisited = new HashSet<>();
         return findNextUnresolvedInstantiationBody(currentModule, alreadyVisited);
     }
 
@@ -549,7 +532,7 @@ public class SpecObj
 
         // We will be accumulating the set of names of internal modules
         // defined before the INSTANCE declaration.
-        HashSet internalModulesSeen = new HashSet();
+        HashSet<String> internalModulesSeen = new HashSet<>();
 
         // loop through the top level definitions in the body of the
         // module looking for embedded modules instantiations, and module
@@ -633,7 +616,7 @@ public class SpecObj
     // name in an INSTANCE decl that is as yet unresolved, if any, and
     // set "nextParseUnit" to its name. Return false iff there are no
     // more unresolved INSTANCES names in the entire specification.
-    private boolean findNextUnresolvedInstantiationBody(ModulePointer currentModule, HashSet alreadyVisited)
+    private boolean findNextUnresolvedInstantiationBody(ModulePointer currentModule, HashSet<ModulePointer> alreadyVisited)
     {
         if (alreadyVisited.contains(currentModule))
         {
@@ -643,15 +626,15 @@ public class SpecObj
         alreadyVisited.add(currentModule);
 
         ModuleContext currentContext = currentModule.getContext();
-        Vector extendees = currentModule.getNamesOfModulesExtended();
-        Vector instancees = currentModule.getNamesOfModulesInstantiated();
+        final Vector<String> extendees = currentModule.getNamesOfModulesExtended();
+        final Vector<String> instancees = currentModule.getNamesOfModulesInstantiated();
 
         // for all of the modules named as instancees of the current
         // module, but which may or not be resolved yet.
         for (int i = 0; i < instancees.size(); i++)
         {
             // if one of them is unresolved
-            if (currentContext.resolve((String) instancees.elementAt(i)) == null)
+            if (currentContext.resolve(instancees.elementAt(i)) == null)
             {
                 // See if it can be resolved WITHIN the module in which the
                 // INSTANCE stmt occurs, i.e. does it resolve to an inner
@@ -659,10 +642,10 @@ public class SpecObj
                 // logic so far covers this (most common) case, so we have to
                 // insert logic here to check now.
 
-                if (!instanceResolvesToInternalModule(currentModule, (String) instancees.elementAt(i)))
+                if (!instanceResolvesToInternalModule(currentModule, instancees.elementAt(i)))
                 {
                     // then it is the next unresolved instantiation; return it
-                    nextParseUnitName = (String) instancees.elementAt(i);
+                    nextParseUnitName = instancees.elementAt(i);
                     nextExtenderOrInstancerModule = currentModule;
                     instantiationFound = true;
                     return true;
@@ -675,7 +658,7 @@ public class SpecObj
         for (int i = 0; i < extendees.size(); i++)
         {
             // by recursive invocation of this method on the extendees
-            if (findNextUnresolvedInstantiationBody(currentContext.resolve((String) extendees.elementAt(i)),
+            if (findNextUnresolvedInstantiationBody(currentContext.resolve(extendees.elementAt(i)),
                     alreadyVisited))
             {
                 instantiationFound = true;
@@ -688,9 +671,9 @@ public class SpecObj
         for (int i = 0; i < instancees.size(); i++)
         {
             // if this instancee has been resolved
-            if (currentContext.resolve((String) instancees.elementAt(i)) != null)
+            if (currentContext.resolve(instancees.elementAt(i)) != null)
             {
-                if (findNextUnresolvedInstantiationBody(currentContext.resolve((String) instancees.elementAt(i)),
+                if (findNextUnresolvedInstantiationBody(currentContext.resolve(instancees.elementAt(i)),
                         alreadyVisited))
                 {
                     instantiationFound = true;
@@ -702,10 +685,10 @@ public class SpecObj
         // Finally, see if any of "currentModule"'s inner modules (or any
         // they extend) have any unresolved instantiations by invoking
         // this method recursively on them.
-        Vector innerModules = currentModule.getDirectInnerModules();
+        final Vector<ModulePointer> innerModules = currentModule.getDirectInnerModules();
         for (int i = 0; i < innerModules.size(); i++)
         {
-            if (findNextUnresolvedInstantiationBody((ModulePointer) innerModules.elementAt(i), alreadyVisited))
+            if (findNextUnresolvedInstantiationBody(innerModules.elementAt(i), alreadyVisited))
             {
                 instantiationFound = true;
                 return true;
@@ -722,12 +705,12 @@ public class SpecObj
     private boolean directlyExtends(ModulePointer mod1, ModulePointer mod2)
     {
         ModuleRelatives mod1Rels = mod1.getRelatives();
-        Vector extendees = mod1Rels.directlyExtendedModuleNames;
+        final Vector<String> extendees = mod1Rels.directlyExtendedModuleNames;
         ModuleContext mod1Context = mod1Rels.context;
 
         for (int i = 0; i < extendees.size(); i++)
         {
-            if (mod1Context.resolve((String) extendees.elementAt(i)) == mod2)
+            if (mod1Context.resolve(extendees.elementAt(i)) == mod2)
                 return true;
         }
         ;
@@ -739,11 +722,11 @@ public class SpecObj
     // itself. This method is horribly inefficient when there are a
     // large number of modules, looping as it does through ALL modules;
     // it must be rewritten recursively!!
-    private Vector getModulesIndirectlyExtending(ModulePointer module)
+    private Vector<ModulePointer> getModulesIndirectlyExtending(ModulePointer module)
     {
         // The Vector of Modules that equals, or directly or indirectly
         // extends, "module"
-        Vector extenders = new Vector();
+        final Vector<ModulePointer> extenders = new Vector<>();
         extenders.addElement(module);
 
         // initializations for the following nested loop
@@ -763,12 +746,12 @@ public class SpecObj
             {
                 // Check ALL modules in the entire specification (!) to see if
                 // they extend the i'th element of the vector
-                Enumeration enumModules = getModules();
+                Enumeration<ModulePointer> enumModules = getModules();
                 while (enumModules.hasMoreElements())
                 {
-                    ModulePointer modPointer = (ModulePointer) enumModules.nextElement();
+                    ModulePointer modPointer = enumModules.nextElement();
 
-                    if (directlyExtends(modPointer, (ModulePointer) extenders.elementAt(i)))
+                    if (directlyExtends(modPointer, extenders.elementAt(i)))
                     {
                         if (!additions)
                             lastAdditionsStart = lastAdditionsEnd;
@@ -810,11 +793,11 @@ public class SpecObj
         // Vextor of ModulePointers for modules that either are
         // "extender", or extend "extender" directly, of extend it
         // indirectly.
-        Vector modulesIndirectlyExtending = getModulesIndirectlyExtending(extender);
+        final Vector<ModulePointer> modulesIndirectlyExtending = getModulesIndirectlyExtending(extender);
 
         for (int i = 0; i < modulesIndirectlyExtending.size(); i++)
         {
-            resolveNamesBetweenModuleAndExtention((ModulePointer) modulesIndirectlyExtending.elementAt(i), extendee);
+            resolveNamesBetweenModuleAndExtention(modulesIndirectlyExtending.elementAt(i), extendee);
         }
     }
 
@@ -825,8 +808,8 @@ public class SpecObj
     {
         ModuleRelatives extenderRelatives = extenderModule.getRelatives();
         ModuleContext extenderContext = extenderRelatives.context;
-        Vector instantiatedNames = extenderRelatives.directlyInstantiatedModuleNames;
-        Vector extendedNames = extenderRelatives.directlyExtendedModuleNames;
+        final Vector<String> instantiatedNames = extenderRelatives.directlyInstantiatedModuleNames;
+        final Vector<String> extendedNames = extenderRelatives.directlyExtendedModuleNames;
 
         // find all unresolved names in extenderModule and its submodules
         // and see if they can be resolved in extendeeParseUnit
@@ -835,15 +818,15 @@ public class SpecObj
         // it in the module it extends
         for (int i = 0; i < extendedNames.size(); i++)
         {
-            String extendedName = (String) extendedNames.elementAt(i);
+            String extendedName = extendedNames.elementAt(i);
 
             // Pick up vector of top level inner modules of extendeeParseUnit
-            Vector extendeeInnerModules = extendeeParseUnit.getRootModule().getDirectInnerModules();
+            final Vector<ModulePointer> extendeeInnerModules = extendeeParseUnit.getRootModule().getDirectInnerModules();
 
             // See if the name occurs among the direct inner modules of extendee
             for (int j = 0; j < extendeeInnerModules.size(); j++)
             {
-                ModulePointer extendeeInnerModule = ((ModulePointer) extendeeInnerModules.elementAt(j));
+                ModulePointer extendeeInnerModule = extendeeInnerModules.elementAt(j);
                 String extendeeInnerName = extendeeInnerModule.getName();
 
                 // if we have a match...
@@ -863,15 +846,15 @@ public class SpecObj
         // extenderModule, try to resolve it in the module it extends
         for (int i = 0; i < instantiatedNames.size(); i++)
         {
-            String instanceName = (String) instantiatedNames.elementAt(i);
+            String instanceName = instantiatedNames.elementAt(i);
 
             // Pick up vector of top level inner modules of extendeeParseUnit
-            Vector extendeeInnerModules = extendeeParseUnit.getRootModule().getDirectInnerModules();
+            final Vector<ModulePointer> extendeeInnerModules = extendeeParseUnit.getRootModule().getDirectInnerModules();
 
             // See if the name occurs among the direct inner modules of extendee
             for (int j = 0; j < extendeeInnerModules.size(); j++)
             {
-                ModulePointer extendeeInnerModule = ((ModulePointer) extendeeInnerModules.elementAt(j));
+                ModulePointer extendeeInnerModule = extendeeInnerModules.elementAt(j);
                 String extendeeInnerName = extendeeInnerModule.getName();
 
                 // if we have a match...
@@ -890,19 +873,20 @@ public class SpecObj
         // Now, for each inner module (recursively) of the extender
         // modules, try to resolve ITS unresolved module names in the same
         // extendee ParseUnit.
-        Vector extenderInnerModules = extenderRelatives.directInnerModules;
+        final Vector<ModulePointer> extenderInnerModules = extenderRelatives.directInnerModules;
         for (int i = 0; i < extenderInnerModules.size(); i++)
         {
-            ModulePointer nextInner = (ModulePointer) extenderInnerModules.elementAt(i);
+            ModulePointer nextInner = extenderInnerModules.elementAt(i);
             resolveNamesBetweenModuleAndExtention(nextInner, extendeeParseUnit);
         }
     }
 
     /**
      * This invokes {@code loadSpec(rootExternalModuleName, errors, false);}
+     * @return Ignore; always returns true (may be pre-empted by thrown exception).
      */
-    public boolean loadSpec(final String rootExternalModuleName, final Errors errors) throws AbortException {
-    	return loadSpec(rootExternalModuleName, errors, false);
+    public boolean loadSpec(final String rootExternalModuleName, final Errors errors, SanyOutput out) throws AbortException {
+    	return loadSpec(rootExternalModuleName, errors, false, out);
     }
     
     /**
@@ -914,17 +898,18 @@ public class SpecObj
 	 *                           PlusCal and its accompanied TLA translation block,
 	 *                           followed by a validation of them if they exist
 	 * @see Validator
+	 * @return Ignore; always returns true (may be pre-empted by thrown exception).
 	 */
-	public boolean loadSpec(final String rootExternalModuleName, final Errors errors, final boolean validateParseUnits)
+	public boolean loadSpec(final String rootExternalModuleName, final Errors errors, final boolean validateParseUnits, SanyOutput out)
 			throws AbortException {
         // If rootExternalModuleName" has *not* already been parsed, then
         // go to the file system and find the file containing it, create a
         // ParseUnit for it, and parse it. Parsing includes determining
         // module relationships. Aborts if not found in file system
-        rootParseUnit = findOrCreateParsedUnit(rootExternalModuleName, errors, true /* first call */);
+        rootParseUnit = findOrCreateParsedUnit(rootExternalModuleName, errors, true /* first call */, out);
         rootModule = rootParseUnit.getRootModule();
         if (validateParseUnits) {
-        	validateParseUnit(rootParseUnit);
+        	validateParseUnit(rootParseUnit, errors);
         }
 
         // Retrieve and parse all module extentions: As long as there is
@@ -949,7 +934,7 @@ public class SpecObj
             if (parseUnitContext.get(nextParseUnitName) == null)
             {
                 // find it in the file system (if there) and parse and analyze it.
-                nextExtentionOrInstantiationParseUnit = findOrCreateParsedUnit(nextParseUnitName, errors, false /* not first call */);
+                nextExtentionOrInstantiationParseUnit = findOrCreateParsedUnit(nextParseUnitName, errors, false /* not first call */, out);
             } else
             {
                 // or find it in the known parseUnitContext
@@ -965,7 +950,7 @@ public class SpecObj
             if (extentionFound)
             {
                 if (validateParseUnits) {
-                	validateParseUnit(nextExtentionOrInstantiationParseUnit);
+                	validateParseUnit(nextExtentionOrInstantiationParseUnit, errors);
                 }
 
                 extenderOrInstancerParseUnit.addExtendee(nextExtentionOrInstantiationParseUnit);
@@ -1003,12 +988,10 @@ public class SpecObj
         // semanticAnalysisVector; this vector determines the order in
         // which semantic analysis is done on parseUnits
         calculateDependencies(rootParseUnit);
-
         return true;
-        // loadUnresolvedRelatives(moduleRelationshipsSpec, rootModule, errors);
     }
 	
-	private void validateParseUnit(final ParseUnit parseUnit) {
+	private void validateParseUnit(final ParseUnit parseUnit, Errors errors) {
     	final File f = parseUnit.getNis().sourceFile();
     	
     	try (final FileInputStream fis = new FileInputStream(f)) {
@@ -1021,10 +1004,13 @@ public class SpecObj
     	       modify the translation.
     	       TLC called: By default, a warning should be raised.  It should be considered
     	          the same as Case 2. */
-				ToolIO.out.println(String.format(
-						"!! WARNING: The PlusCal algorithm and its TLA+ translation in "
-								+ "module %s filename since the last translation.",
-						parseUnit.getName()));
+    		    errors.addMessage(
+    		        ErrorCode.PLUSCAL_ALGORITHM_AND_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION,
+    		        Location.moduleLocation(parseUnit.getName()),
+    		        "Both the PlusCal algorithm and its TLA+ translation in module %s have "
+    		            + "changed since the last translation.",
+    		        parseUnit.getName()
+    		    );
     		} else if (results.contains(ValidationResult.TLA_DIVERGENCE_EXISTS)) {
       	      /* The algorithm hash is valid and the translation hash is invalid.
      	       There are two reasons: (1) The user is debugging the spec, or
@@ -1036,23 +1022,41 @@ public class SpecObj
      	          TLC but raise a transient window with a warning that is easily ignored.  
      	          For case (2), it should be possible to put something in a translation 
      	          comment to disable the warning. */
-				ToolIO.out.println(String.format("!! WARNING: The TLA+ translation in "
-						+ "module %s has changed since its last translation.", parseUnit.getName()));
+    		    errors.addMessage(
+    		        ErrorCode.PLUSCAL_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION,
+    		        Location.moduleLocation(parseUnit.getName()),
+    		        "The TLA+ translation in module %s has changed since its last translation.",
+    		        parseUnit.getName()
+    		    );
     		} else if (results.contains(ValidationResult.PCAL_DIVERGENCE_EXISTS)) {
        	      /* The algorithm hash is invalid and the translation hash is valid.
      	       TLC called: By default, a warning should be generated.  I see little reason 
      	         for not generating the warning.  So, it doesn't matter if its inconvenient
      	         to turn off the warning, but turning it off should affect only the current
      	         spec; and it should be easy to turn back on. */
-				ToolIO.out.println(String.format("!! WARNING: The PlusCal algorithm in "
-						+ "module %s has changed since its last translation.", parseUnit.getName()));
+    		    errors.addMessage(
+    		        ErrorCode.PLUSCAL_ALGORITHM_CHANGED_SINCE_LAST_TRANSLATION,
+    		        Location.moduleLocation(parseUnit.getName()),
+    		        "The PlusCal algorithm in module %s has changed since its last translation.",
+    		        parseUnit.getName()
+    		    );
     		} else if (results.contains(ValidationResult.ERROR_ENCOUNTERED)) {
-				ToolIO.err.println("A unexpected problem was encountered attempting to validate the specification for "
-						+ parseUnit.getName());
+    		    errors.addMessage(
+    		        ErrorCode.INTERNAL_ERROR,
+    		        Location.moduleLocation(parseUnit.getName()),
+					"An unexpected problem was encountered attempting to validate the "
+    		            + "specification for %s",
+    		        parseUnit.getName()
+    		    );
     		}
     	} catch (final IOException e) {
-    		ToolIO.err.println("Encountered an exception while attempt to validate " + f.getAbsolutePath() + " - "
-    				+ e.getMessage());
+    	    errors.addMessage(
+    	        ErrorCode.INTERNAL_ERROR,
+    	        Location.moduleLocation(parseUnit.getName()),
+    	        "Encountered an exception while attempt to validate %s - %s",
+    	        f.getAbsolutePath(),
+				String.valueOf(e.getMessage())
+    	    );
     	}
 	}
 
@@ -1065,16 +1069,36 @@ public class SpecObj
         return resolver;
     }
 
-    /**
-     * @param globalContextErrors the globalContextErrors to set
-     */
-    public void setGlobalContextErrors(Errors globalContextErrors)
-    {
-        this.globalContextErrors = globalContextErrors;
-    }
-
 	public ParseUnit getRootParseUnit() {
 		return this.parseUnitContext.get(this.getName());
 	}
 
+	public List<Action> getPostConditionSpecs() {
+		// overridden by sub-classes.
+		return new ArrayList<>();
+	}
+
+	public List<Action> getInvariants(SpecProcessor specProcessor) throws ParseException, SemanticException, AbortException {
+		// overridden by sub-classes.
+		return new ArrayList<>();
+	}
+
+	public List<OpDefNode> getConstraints() {
+		// overridden by sub-classes.
+		return new ArrayList<>();
+	}
+
+	public List<OpDefNode> getActionConstraints() {
+		// overridden by sub-classes.
+		return new ArrayList<>();
+	}
+
+	public OpDefNode getView() {
+		// overridden by sub-classes.
+		return null;
+	}
+
+	public void processConstantDefns(final Defns defns) {
+		// overridden by sub-classes.
+	}
 }

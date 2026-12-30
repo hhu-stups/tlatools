@@ -23,6 +23,7 @@ package tla2sany.semantic;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -65,17 +66,33 @@ public class SubstInNode extends ExprNode {
   private ModuleNode        instantiatedModule;
      // The module being instantiated
 
-  public SubstInNode(TreeNode treeNode, Subst[] subs, ExprNode expr,
-		     ModuleNode ingmn, ModuleNode edmn) {
+  private SubstInNode(TreeNode treeNode, Subst[] subs, ExprNode expr,
+		     ModuleNode ingmn, ModuleNode edmn, Errors errors) {
     super(SubstInKind, treeNode);
     this.substs = subs;
     this.body = expr;
     this.instantiatingModule = ingmn;
     this.instantiatedModule = edmn;
     if (this.body == null) {
-      errors.addError(treeNode.getLocation(), "Substitution error, " +
+      errors.addMessage(ErrorCode.INTERNAL_ERROR,
+		      treeNode.getLocation(), "Substitution error, " +
 		      "probably due to error \nin module being instantiated.");
     }
+  }
+
+  public SubstInNode(final SubstInNode subst, final ExprNode expr, Errors errors) {
+	  this(subst.stn, subst.getSubsts(), expr, subst.getInstantiatingModule(),
+				subst.getInstantiatedModule(), errors);
+  }
+  
+  public SubstInNode(final APSubstInNode subst, final ExprNode expr, Errors errors) {
+	  this(subst.stn, subst.getSubsts(), expr, subst.getInstantiatingModule(),
+				subst.getInstantiatedModule(), errors);
+  }
+  
+  public SubstInNode(TreeNode treeNode, SubstInNode subst, ExprNode expr,
+		     ModuleNode ingmn, ModuleNode edmn, Errors errors) {
+	  this(treeNode, subst.getSubsts(), expr, ingmn, edmn, errors);
   }
 
   /**
@@ -83,12 +100,12 @@ public class SubstInNode extends ExprNode {
    * substitutions is to be produced.
    */
   public SubstInNode(TreeNode treeNode, SymbolTable instancerST,
-		     Vector<OpDeclNode> instanceeDecls, ModuleNode ingmn, ModuleNode edmn)
+		     final Vector<OpDeclNode> instanceeDecls, ModuleNode ingmn, ModuleNode edmn, Errors errors)
   throws AbortException {
     super(SubstInKind, treeNode);
     this.instantiatingModule = ingmn;
     this.instantiatedModule = edmn;
-    constructSubst(instanceeDecls, instancerST, treeNode);
+    constructSubst(instanceeDecls, instancerST, treeNode, errors);
     this.body = null;
   }
 
@@ -133,10 +150,10 @@ public class SubstInNode extends ExprNode {
    * OpApplNode or an OpArgNode substituted for each CONSTANT of
    * VARIABLE OpDeclNode in vector v.
    */
-  final void constructSubst(Vector<OpDeclNode> instanceeDecls, SymbolTable instancerST,
-			    TreeNode treeNode)
+  final void constructSubst(final Vector<OpDeclNode> instanceeDecls, SymbolTable instancerST,
+			    TreeNode treeNode, Errors errors)
   throws AbortException {
-    Vector<Subst> vtemp = new Vector<>();
+    final Vector<Subst> vtemp = new Vector<>();
 
     // for each CONSTANT or VARIABLE declared in module being
     // instantiated (the instancee)
@@ -171,7 +188,7 @@ public class SubstInNode extends ExprNode {
 	  // an OpApplNode with zero arguments
           vtemp.addElement(
              new Subst(decl,
-		       new OpApplNode(symb, new ExprOrOpArgNode[0], treeNode, instantiatingModule),
+		       new OpApplNode(symb, new ExprOrOpArgNode[0], treeNode, instantiatingModule, errors),
 		       null, true));
         }
 	else {
@@ -188,7 +205,7 @@ public class SubstInNode extends ExprNode {
     // that are legally possible. Make an array out of them
     this.substs = new Subst[ vtemp.size() ];
     for (int i = 0; i < vtemp.size(); i++) {
-      this.substs[i] = (Subst)vtemp.elementAt(i);
+      this.substs[i] = vtemp.elementAt(i);
     }
   } // end constructSubst()
 
@@ -199,9 +216,8 @@ public class SubstInNode extends ExprNode {
    * to this method can contain a mixture of explicit and implicit
    * substitutions
    */
-  @SuppressWarnings("unused")	// TODO final else block is dead code 
   final void addExplicitSubstitute(Context instanceCtxt, UniqueString lhs,
-                                   TreeNode stn, ExprOrOpArgNode sub) {
+                                   TreeNode stn, ExprOrOpArgNode sub, Errors errors) {
     int index;
     for (index = 0; index < this.substs.length; index++) {
       if (lhs == this.substs[index].getOp().getName()) break;
@@ -211,8 +227,12 @@ public class SubstInNode extends ExprNode {
       if (!this.substs[index].isImplicit()) {
 	// if it is not an implicit substitution, then replacing it is
 	// an error.
-        errors.addError(stn.getLocation(), "Multiple substitutions for symbol '" +
-			lhs.toString() + "' in substitution.");
+        errors.addMessage(
+          ErrorCode.INSTANCE_SUBSTITUTION_SYMBOL_REDEFINED_MULTIPLE_TIMES,
+          stn.getLocation(),
+          "Multiple substitutions for symbol '%s' in substitution.",
+          lhs.toString()
+        );
       }
       else {
 	// if it is an implicit subst, then replacing it with an
@@ -233,13 +253,12 @@ public class SubstInNode extends ExprNode {
       // lhs must be an OpDeclNode; if not just return, as this error
       // will have been earlier, though semantic analysis was allowed
       // to continue.
-      if (!(lhsSymbol instanceof OpDeclNode)) { return; }
-
       // if the symbol was found, then create a Subst node for it and
       // append it to the substitutions array (which requires a new
       // array allocation and full copy, unfortunately (should fix
       // this at some point)
-      if (lhsSymbol != null) {
+      // Note if lhsSymbol is null, instanceof returns false.
+      if (lhsSymbol instanceof OpDeclNode) {
         int newlength = this.substs.length + 1;
         Subst[] newSubsts = new Subst[ newlength ];
         Subst   newSubst = new Subst((OpDeclNode)lhsSymbol, sub, stn, false);
@@ -249,10 +268,6 @@ public class SubstInNode extends ExprNode {
 
 	// replace the old array with the new one
         this.substs = newSubsts;
-      }
-      else {
-        errors.addError(stn.getLocation(),
-			"Illegal identifier '" + lhs + "' in LHS of substitution." );
       }
     }
   }
@@ -264,8 +279,9 @@ public class SubstInNode extends ExprNode {
    * implicitly subject to the substitution X <- X.  If that is not
    * possible, because X is not defined in the instantiating module,
    * then we have an error.
+   * @param errors Log into which to emit errors.
    */
-  final void matchAll(Vector<OpDeclNode> decls) {
+  final void matchAll(final Vector<OpDeclNode> decls, Errors errors) {
     for (int i = 0; i < decls.size(); i++) {
       // Get the name of the i'th operator that must be substituted for
       UniqueString opName = decls.elementAt(i).getName();
@@ -278,10 +294,13 @@ public class SubstInNode extends ExprNode {
 
       // If not, then report an error
       if ( j >= this.substs.length ) {
-        errors.addError(stn.getLocation(),
-			"Substitution missing for symbol " + opName + " declared at " +
-			decls.elementAt(i).getTreeNode().getLocation() +
-			" \nand instantiated in module " + instantiatingModule.getName() + "." );
+        errors.addMessage(ErrorCode.INSTANCE_SUBSTITUTION_MISSING_SYMBOL,
+			stn.getLocation(),
+			"Substitution missing for symbol %s declared at %s \n"
+			    + "and instantiated in module %s.",
+			opName,
+			decls.elementAt(i).getTreeNode().getLocation(),
+			instantiatingModule.getName());
       }
     }
   }
@@ -297,7 +316,7 @@ public class SubstInNode extends ExprNode {
 
   @Override
   @SuppressWarnings("unchecked")
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
     if (this.levelChecked >= itr) return this.levelCorrect;
     this.levelChecked = itr ;
 
@@ -306,11 +325,11 @@ public class SubstInNode extends ExprNode {
     * equals substs[i].getExpr().                                          *
     ***********************************************************************/
     this.levelCorrect = true;
-    if (!this.body.levelCheck(itr)) {
+    if (!this.body.levelCheck(itr, errors)) {
       this.levelCorrect = false;
     }
     for (int i = 0; i < this.substs.length; i++) {
-      if (!this.getSubWith(i).levelCheck(itr)) {
+      if (!this.getSubWith(i).levelCheck(itr, errors)) {
 	this.levelCorrect = false;
       }
     }
@@ -357,9 +376,10 @@ public class SubstInNode extends ExprNode {
     /***********************************************************************
     * 23 February 2009: Added ".clone" to the following statements to fix  *
     * bug.                                                                 *
+    * 23 October 2023: Replaced ".clone" with copy constructor.            *
     ***********************************************************************/
-    this.allParams        = (HashSet<SymbolNode>)this.body.getAllParams().clone() ;
-    this.nonLeibnizParams = (HashSet<SymbolNode>)this.body.getNonLeibnizParams().clone() ;
+    this.allParams        = new HashSet<>(this.body.getAllParams());
+    this.nonLeibnizParams = new HashSet<>(this.body.getNonLeibnizParams());
     for (int i = 0 ; i < this.substs.length ; i++) {
       OpDeclNode param = substs[i].getOp() ;
       if (this.allParams.contains(param)) {
@@ -416,19 +436,19 @@ public class SubstInNode extends ExprNode {
 //
 //    } // while
 
-    boolean isConstant = this.instantiatedModule.isConstant();
+    boolean isConstant = this.instantiatedModule.isConstant(errors);
       /*********************************************************************
       * It is not necessary to invoke levelCheck before invoking           *
       * isConstant.                                                        *
       *********************************************************************/
     this.levelConstraints = Subst.getSubLCSet(this.body, this.substs,
-                                              isConstant, itr);
+                                              isConstant, itr, errors);
       /*********************************************************************
       * levelCheck(itr) has been called on body and the                   *
       * substs[i].getExpr(), as required.                                  *
       *********************************************************************/
     this.argLevelConstraints =
-        Subst.getSubALCSet(this.body, this.substs, itr);
+        Subst.getSubALCSet(this.body, this.substs, itr, errors);
     this.argLevelParams = Subst.getSubALPSet(this.body, this.substs);
       /*********************************************************************
       * levelCheck(itr) has been called on body and the                   *
@@ -466,11 +486,11 @@ public class SubstInNode extends ExprNode {
 //  }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
     String ret = "\n*SubstInNode: "
-                 + super.toString(depth)
+                 + super.toString(depth, errors)
 	         + "\n  instantiating module: " + instantiatingModule.getName()
                  + ", instantiated module: " + instantiatedModule.getName()
                  + Strings.indent(2, "\nSubstitutions:");
@@ -479,7 +499,7 @@ public class SubstInNode extends ExprNode {
         ret += Strings.indent(2,
                       Strings.indent(2, "\nSubst:" +
                         (this.substs[i] != null ?
-                         Strings.indent(2, this.substs[i].toString(depth-1)) :
+                         Strings.indent(2, this.substs[i].toString(depth-1, errors)) :
                          "<null>")));
       }
     }
@@ -487,7 +507,7 @@ public class SubstInNode extends ExprNode {
       ret += Strings.indent(2, "<null>");
     }
     ret += Strings.indent(2, "\nBody:"
-			  + Strings.indent(2, (body == null ? "<null>" : body.toString(depth-1))));
+			  + Strings.indent(2, (body == null ? "<null>" : body.toString(depth-1, errors))));
     return ret;
   }
 
@@ -524,20 +544,20 @@ public class SubstInNode extends ExprNode {
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       Element sbts = doc.createElement("substs");
       for (int i=0; i<substs.length; i++) {
-        sbts.appendChild(substs[i].export(doc,context));
+        sbts.appendChild(substs[i].export(doc,context, filter));
       }
       Element bdy = doc.createElement("body");
-      bdy.appendChild(body.export(doc,context));
+      bdy.appendChild(body.export(doc,context, filter));
 
       Element from = doc.createElement("instFrom");
-      Element fromchild = this.instantiatingModule.export(doc, context);
+      Element fromchild = this.instantiatingModule.export(doc, context, filter);
       from.appendChild(fromchild);
 
       Element to = doc.createElement("instTo");
-      Element tochild = instantiatedModule.export(doc,context);
+      Element tochild = instantiatedModule.export(doc,context, filter);
       to.appendChild(tochild);
 
       Element ret = doc.createElement("SubstInNode");

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 13:30:03 PST by lamport
 //      modified on Wed Nov 14 23:26:07 PST 2001 by yuanyu
 //      modified on Wed Jun 28 12:00:16 PDT 2000 by rjoshi
@@ -225,7 +226,6 @@ public class TLCTrace {
 					state = this.tool.getState(fp, predecessor.state);
 
 					// chain to predecessor
-					state.predecessorState = predecessor;
 					state.stateNumber = location / 12;
 
 					// store in map
@@ -363,15 +363,16 @@ public class TLCTrace {
 				trace.add(s1Info);
 			} else {
 				// Print initial state
-				TLCStateInfo s1Info = this.tool.evalAlias(new TLCStateInfo(s1), s2);
-				StatePrinter.printInvariantViolationStateTraceState(s1Info, s1, 1);
+				TLCStateInfo s1Info = this.tool.evalAlias(new TLCStateInfo(s1), s2, prefix);
+				StatePrinter.printInvariantViolationStateTraceState(s1Info, null, 1);
+				trace.add(s1Info);
 				
 				// Create TLCStateInfo instance to include corresponding action in output.
 				TLCStateInfo state = this.tool.getState(s2, s1);
 				
 				// Print successor state.
-				TLCStateInfo s2Info = this.tool.evalAlias(state, s2);
-				StatePrinter.printInvariantViolationStateTraceState(s2Info, s1, 2);
+				TLCStateInfo s2Info = this.tool.evalAlias(state, s2, prefix);
+				StatePrinter.printInvariantViolationStateTraceState(s2Info, null, 2, true);
 				trace.add(s2Info);
 			}
 			OutputCollector.setTrace(trace);
@@ -381,11 +382,15 @@ public class TLCTrace {
 		MP.printError(EC.TLC_BEHAVIOR_UP_TO_THIS_POINT);
 		
 		// Print the prefix leading to s1:
-		TLCState lastState = null;
+		TLCStateInfo lastPrinted = null;
 		int idx = 0;
 		while (idx < prefix.length - 1) {
-			StatePrinter.printInvariantViolationStateTraceState(this.tool.evalAlias(prefix[idx], prefix[idx + 1].state), lastState, idx + 1);
-			lastState = prefix[idx].state;
+			final int j = idx + 1;
+			final TLCStateInfo info = this.tool.evalAlias(prefix[idx], prefix[j].state,
+					() -> Arrays.asList(prefix).subList(0, j));
+			StatePrinter.printInvariantViolationStateTraceState(info,
+					StatePrinter.getPreviousState(info, lastPrinted), idx + 1);
+			lastPrinted = info;
 			trace.add(prefix[idx]);
 			idx++;
 		}
@@ -403,8 +408,13 @@ public class TLCTrace {
 				System.exit(1);
 			}
 		} else {
-			TLCStateInfo s0 = prefix[prefix.length - 1];
-			StatePrinter.printInvariantViolationStateTraceState(this.tool.evalAlias(s0, s1), lastState, ++idx);
+			final int j = prefix.length - 1;
+			TLCStateInfo s0 = prefix[j];
+			s1.setPredecessor(s0);
+			final TLCStateInfo info = this.tool.evalAlias(s0, s1, prefix);
+			StatePrinter.printInvariantViolationStateTraceState(info,
+					StatePrinter.getPreviousState(info, lastPrinted), ++idx);
+			lastPrinted = info;
 			
 			sinfo = this.tool.getState(s1.fingerPrint(), s0.state);
 			if (sinfo == null) {
@@ -413,18 +423,21 @@ public class TLCTrace {
 				StatePrinter.printStandaloneErrorState(s1);
 				System.exit(1);
 			}
+			sinfo.state.uid = s1.uid;
+			sinfo.state.workerId = s1.workerId;
 		}
 		if (s2 == null) {
-			lastState = null;
+			lastPrinted = null;
 		}
-		sinfo = this.tool.evalAlias(sinfo, s2 == null ? sinfo.state : s2);
-		StatePrinter.printInvariantViolationStateTraceState(sinfo, lastState, ++idx);
-		lastState = sinfo.state;
-		trace.add(sinfo);
+		final TLCStateInfo info = this.tool.evalAlias(sinfo, s2 == null ? sinfo.state : s2, prefix, sinfo);
+		StatePrinter.printInvariantViolationStateTraceState(info, StatePrinter.getPreviousState(info, lastPrinted),
+				++idx, s2 == null);
+		trace.add(info);
 
 		// Print s2:
 		// The predecessor to s2 is s1.
 		if (s2 != null) {
+			final TLCStateInfo si1 = sinfo;
 			sinfo = this.tool.getState(s2, s1);
 			if (sinfo == null) {
 				MP.printError(EC.TLC_FAILED_TO_RECOVER_INIT);
@@ -432,8 +445,10 @@ public class TLCTrace {
 				StatePrinter.printStandaloneErrorState(s2);
 				System.exit(1);
 			}
-			sinfo = this.tool.evalAlias(sinfo, s2);
-			StatePrinter.printInvariantViolationStateTraceState(sinfo, null, ++idx);
+			sinfo.state.uid = s2.uid;
+			sinfo.state.workerId = s2.workerId;
+			sinfo = this.tool.evalAlias(sinfo, s2, prefix, si1, sinfo);
+			StatePrinter.printInvariantViolationStateTraceState(sinfo, null, ++idx, true);
 			trace.add(sinfo);
 		}
 		OutputCollector.setTrace(trace);
@@ -506,7 +521,7 @@ public class TLCTrace {
 	}
 
 	public interface Enumerator {
-		long nextPos();
+		long nextPos() throws IOException;
 		long nextFP() throws IOException;
 		void close() throws IOException;
 		void reset(long i) throws IOException;
@@ -530,7 +545,7 @@ public class TLCTrace {
 			this.enumRaf.seek(pos);
 		}
 
-		public final long nextPos() {
+		public final long nextPos() throws IOException {
 			long fpos = this.enumRaf.getFilePointer();
 			if (fpos < this.len) {
 				return fpos;

@@ -41,12 +41,12 @@ config.jj.
 *                                                                          *
 *   throw new ParseException("Some helpful error message.")                *
 *                                                                          *
-* The error message should be helpful enough to indiciate the location of  *
+* The error message should be helpful enough to indicate the location of   *
 * the error with syntaxTreenodeObject.getLocation().toString() This        *
 * interrupts the parsing.  Another method that's only used in two places   *
 * is                                                                       *
 *                                                                          *
-*    PErrors.push(new ParseERror("Helpful error message"))                 *
+*    PErrors.push(new ParseError("Helpful error message"))                 *
 *                                                                          *
 * The parsing continues and the error is reported when parsing ends,       *
 * either by parsing the complete input or by an exception being thrown.    *
@@ -56,21 +56,17 @@ config.jj.
 
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 
-// WARNING - order of definition of tokens *does* matter : check ClosedExpressionOrOp
   /*************************************************************************
-  * ClosedExpressionOrOp is irrelevant here.  The "order of definition of  *
-  * tokens" in this file determines the actual numbers assigned to the     *
-  * `kind' fields of the tokens.  (Those assignemnts are put by the        *
-  * parser in TLAplusParserConstants.java.)  These values are used in the  *
-  * definitions of isOp and is...fixOp, which I imagine are called         *
-  * somewhere in methods called by methods called by ...  methods called   *
-  * by ClosedExpressionOrOp.  The other thing to note is that the values   *
-  * of token `kind' fields must be different from those of nodes' kind     *
-  * fields, which are defined in st/SyntaxTreeConstants.java.              *
+  * The order of definition of tokens in this file determines the actual   *
+  * numbers assigned to the 'kind' fields of the tokens (those assignments *
+  * are put by the parser in TLAplusParserConstants.java). These values    *
+  * are used in the definitions of isOp and is(Pre|In|Post)fixOp. The      *
+  * other thing to note is that the values of token 'kind' fields must not *
+  * overlap with those of syntax tree nodes' 'kind' fields, which are      *
+  * defined in st/SyntaxTreeConstants.java.                                *
   *************************************************************************/
-  
 
-// Handling of FieldName : when the token is a keywork, the type of the token is changed to IDENTIFIER, and then we proceed with regular Identifier() handling.
+// Handling of FieldName : when the token is a keyword, the type of the token is changed to IDENTIFIER, and then we proceed with regular Identifier() handling.
 
 // FairnessHook is used to capture a list of parameters of OpApl, to reattach later to a fairness node. Works only because WF_ forms are not recursive. Must be suitably reset.
 
@@ -83,7 +79,7 @@ config.jj.
 options {
   LOOKAHEAD = 1;
   JAVA_UNICODE_ESCAPE = false; // disable processing of \\u
-  UNICODE_INPUT = false;
+  UNICODE_INPUT = true;    // Expect Unicode input; is a no-op in JavaCC 4.0 but silences Unicode warnings.
   DEBUG_PARSER = false;    // true;  
   DEBUG_LOOKAHEAD = false; // true; 
   DEBUG_TOKEN_MANAGER = false; // true; 
@@ -94,17 +90,30 @@ PARSER_BEGIN(TLAplusParser)
 
 package tla2sany.parser;
 
+import tla2sany.output.LogLevel;
 import tla2sany.st.ParseTree;
 import tla2sany.st.TreeNode;
-import tlc2.output.EC;
-
 import tla2sany.utilities.Vector;
-import tla2sany.utilities.Stack;
+import tlc2.output.EC;
 import util.Assert;
+import util.TLAConstants;
 import util.UniqueString;
-import util.ToolIO;
+
+import java.util.Deque;
+import java.util.ArrayDeque;
 
 public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree {
+
+  private tla2sany.output.SanyOutput out = new tla2sany.output.SilentSanyOutput();
+
+  public TLAplusParser(tla2sany.output.SanyOutput out, byte[] sourceInput) {
+    this(out, new java.io.ByteArrayInputStream(sourceInput));
+  }
+
+  public TLAplusParser(tla2sany.output.SanyOutput out, java.io.InputStream sourceInput) {
+    this(sourceInput, java.nio.charset.StandardCharsets.UTF_8.name());
+    this.out = out;
+  }
 
   public String[] dependencies() {
     /***********************************************************************
@@ -112,7 +121,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     ***********************************************************************/
     String[]deps = new String[ dependencyList.size() ];
     for (int lvi =0; lvi < deps.length; lvi++)
-      deps[lvi] = ((UniqueString)dependencyList.elementAt(lvi)).toString();
+      deps[lvi] = dependencyList.elementAt(lvi).toString();
     return deps;
   }
   public TreeNode rootNode() { return ParseTree; }
@@ -125,7 +134,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     * The root node.                                                       *
     ***********************************************************************/
 
-  public Vector dependencyList = new Vector( 20 );
+  public final Vector<UniqueString> dependencyList = new Vector<UniqueString>(20);
 
   private UniqueString mn = null;
      /**********************************************************************
@@ -144,7 +153,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
 
   private tla2sany.parser.OperatorStack OperatorStack = new tla2sany.parser.OperatorStack( PErrors );
 
-  private BracketStack BStack;
+  private JunctionListContext junctionListCtx = new JunctionListContext();
     /***********************************************************************
     * This is a stack of the kinds and offsets of the tokens that start a  *
     * bulleted list within which the parser is currently grabbing tokens.  *
@@ -160,24 +169,6 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     * Expression().                                                        *
     ***********************************************************************/
     
-    /***********************************************************************
-    * The following code sets BStack to a new BracketStack object and      *
-    * initializes its classes field as described in BracketStack.java.     *
-    ***********************************************************************/
-    BStack = new BracketStack();
-    BStack.newClass();
-//    BStack.registerInCurrentClass( BAND );
-    BStack.registerInCurrentClass( AND );
-    BStack.newClass();
-//    BStack.registerInCurrentClass( BOR );
-    BStack.registerInCurrentClass( OR );
-    BStack.newClass();
-    BStack.registerInCurrentClass( PROOF );
-    BStack.newClass();
-    BStack.registerInCurrentClass( LBR );
-    BStack.newClass();
-    BStack.registerInCurrentClass( ASSUME );
-
     try { ParseTree = CompilationUnit(); } 
     catch( ParseException e ) {
          PErrors.push( new ParseError( msgStackToString(e) ) ); }  
@@ -206,52 +197,16 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
       * An error has been pushed onto PErrors.  It might have been done    *
       * when an exception was caught, or by detecting an error during the  *
       * parsing without throwing an exception.  This happens in            *
-      * ExceptComponent() if it finds "!.@", and in FairnessExpr().        *
+      * FairnessExpr().                                                     *
       *********************************************************************/
       tla2sany.st.ParseError  list[] = PErrors.errors();
       for (int i = 0; i < list.length; i++ ) {
-        ToolIO.out.println( list[i].reportedError() );
-//        ToolIO.out.println( "+ " + list[i].defaultError() );
+        this.out.log(LogLevel.ERROR, list[i].reportedError());
       }
     }
 //   ParseTree.setNumberFlags( numberFlag, decimalFlag );
     return PErrors.empty();
   }
-
-/*
-  this is required to store temporarily information required by
-  the semantic lookahead, as it doesn't have access to the variables
-  of the production
-*/
-  private SyntaxTreeNode local;
-
-  void registerTN( SyntaxTreeNode some) { local = some ; }
-
-  boolean testTN() {
-    /***********************************************************************
-    * THIS METHOD IS APPARENTLY NOT USED.                                  *
-    ***********************************************************************/
-    return local.isKind(N_IdPrefix)
-        && BStack.aboveReference( local.first().first().location[0] ) ;
-  }
-
-  private SyntaxTreeNode anchor = null;
-    /***********************************************************************
-    * This is set to a non-null value only in Expression().  If a          *
-    * ClosedExpressionOrOp node is found when parsing an expression,       *
-    * anchor is set to that node.  It is set to null in the following      *
-    * places:                                                              *
-    *                                                                      *
-    *  - When beginning to parse a Substitution()                          *
-    *                                                                      *
-    *  - When OpSuite() or Substitution() finds that anchor equals an      *
-    *    Op Symbol, as described below.                                    *
-    *                                                                      *
-    * The Substitution() and OpSuite() procedures look for an              *
-    * Expression or Op Symbol by calling Expression() and, if that throws  *
-    * an exception, catching the expression and checking if anchor is the  *
-    * desired Op Symbol.                                                   *
-    ***********************************************************************/
 
 // Lookahead mechanisms for definitions
   /*************************************************************************
@@ -283,7 +238,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
       *********************************************************************/
   }   
 
-  private final void belchDEF() {
+  final void belchDEF() {
     /***********************************************************************
     * The purpose of this method seems to be to introduce a dummy          *
     * <DEFBREAK> token into the token stream, which is used in parsing     *
@@ -311,7 +266,9 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
            * date described below.                                         *
            ****************************************************************/
            && nextT.kind != ASSUMPTION 
-           && nextT.kind != END_MODULE) {
+           && nextT.kind != END_MODULE
+           && currentT.kind != THEOREM
+           && currentT.kind != PROPOSITION) {
       /*********************************************************************
       * As long as we have not yet reached the end of the stream or a      *
       * THEOREM, ASSUME, or END_MODULE token, move forward through the     *
@@ -448,38 +405,6 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     currentT.next = nextT;
   }
 
-//
-  void skipOver( int l ) {
-    while ( true ) {
-      Token t = getToken(1);
-      int k = t.kind;
-      if ( (k == EOF) || (t.beginColumn < l ) ) return;
-      t = getNextToken();
-    }
-  }
-
-/***************************************************************************
-* Note: the non-terminal ClosedStart was commented out, apparently to be   *
-* replaced by this boolean-valued method.                                  *
-***************************************************************************/
-boolean
-ClosedStart( Token t ) {
-  return   t.kind == IDENTIFIER
-        || (t.kind >= op_57 && t.kind <= op_119)
-           /****************************************************************
-           * These are all prefix, infix, and postfix operators.           *
-           ****************************************************************/
-        || t.kind == NUMBER_LITERAL
-        || t.kind == LBR
-        || t.kind == LSB
-        || t.kind == LAB
-        || t.kind == LBC
-        || t.kind == LWB
-        || t.kind == STRING_LITERAL
-        || t.kind == WF
-        || t.kind == SF;
-}
-
 boolean
 isOp( Token t ) {
   return t.kind >= op_57 && t.kind <= op_119;
@@ -516,42 +441,6 @@ Operator lastOp;
       return false;
   }
 
-//  boolean IsNotExpression () {
-//    /***********************************************************************
-//    * This method is called only in NumberedAssumeProve.                   *
-//    ***********************************************************************/
-//    Token t = initPreviewToken();
-//          t = getNextPreviewToken(t);
-//      /*********************************************************************
-//      * Previous statement added on 1 Mar 2007 by J-Ch and LL to fix bug.  *
-//      *********************************************************************/
-//    int k = t.kind;
-//    if ( k == US || k == LOCAL || k == VARIABLE || k == PARAMETER || k == INSTANCE || k == CONSTANT || k == STATE || k == ACTION || k == TEMPORAL ) return true;
-//    else {
-//      t = getNextPreviewToken(t); k = t.kind;
-//      if ( k == US || k == DEF || k  == LSB )
-//        return true;
-//      else if (k == LBR) {
-//        int depth = 1;
-//        Token nt = getNextPreviewToken(t);
-//        while (true) {
-//          t = nt; nt = getNextPreviewToken(t); k = t.kind;
-//          if ( k == RBR ) {
-//             if ( depth == 1 )
-//               if ( nt.kind == DEF ) return true;
-//               else return false;
-//             else
-//                depth--;
-//          } else
-//          if ( k == LBR ) { depth++;
-//          } else
-//          if ( k == EOF ) return false;
-//        }
-//      }
-//    }
-//    return false;
-//  }
-//
   boolean isFieldNameToken( Token t ) {
     /***********************************************************************
     * Modified by LL on 10 Oct 2007 because of new keywords added and      *
@@ -583,7 +472,9 @@ Operator lastOp;
        } ;
     if (! node.isKind(N_OpApplication)) {return false;} ;
     SyntaxTreeNode opArgs = (SyntaxTreeNode) node.heirs()[1] ;
-if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
+    if (opArgs.kind != N_OpArgs) {
+      this.out.log(LogLevel.ERROR, "Bug: not N_OpArgs node");
+    };
         /*******************************************************************
         * Sanity check--can be removed after debugging.                    *
         *******************************************************************/
@@ -598,7 +489,50 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
       if (genId.heirs()[0].heirs().length != 0){return false;}
      } // for
     return true;
-   }
+  }
+
+  void rejectAtLabel(SyntaxTreeNode node) throws ParseException {
+    /***********************************************************************
+    * The lexer classifies @ as an IDENTIFIER token, but @ is not a legal  *
+    * TLA+ identifier. It is not a legal label name or label parameter.    *
+    * !@ is the positional selector.                                       *
+    ***********************************************************************/
+    SyntaxTreeNode genId = node;
+    if (node.isKind(N_OpApplication)) {
+      genId = (SyntaxTreeNode) node.heirs()[0];
+      SyntaxTreeNode opArgs = (SyntaxTreeNode) node.heirs()[1];
+      for (int i = 1; i < opArgs.heirs().length; i = i + 2) {
+        SyntaxTreeNode arg = (SyntaxTreeNode) opArgs.heirs()[i];
+        if (!arg.isKind(N_GeneralId)) {
+          continue;
+        }
+        SyntaxTreeNode argId = (SyntaxTreeNode) arg.heirs()[1];
+        if (argId.getUS().equals(At)) {
+          throw new ParseException(
+              "The @ symbol has special syntactic meaning and cannot be used as a label parameter at "
+              + argId.getLocation().toString() + ".");
+        }
+      }
+    }
+    SyntaxTreeNode id = (SyntaxTreeNode) genId.heirs()[1];
+    if (id.getUS().equals(At)) {
+      throw new ParseException(
+          "The @ symbol has special syntactic meaning and cannot be used as a label name at "
+          + id.getLocation().toString() + ".");
+    }
+  }
+
+  void rejectAtField(SyntaxTreeNode id) throws ParseException {
+    /***********************************************************************
+    * The lexer classifies @ as an IDENTIFIER token, but @ is not a legal  *
+    * TLA+ identifier. It is not a legal record field selector.            *
+    ***********************************************************************/
+    if (id.getUS().equals(At)) {
+      throw new ParseException(
+          "The @ symbol has special syntactic meaning and cannot be used as a record field selector at "
+          + id.getLocation().toString() + ".");
+    }
+  }
 
   boolean labelDoesNotChangeParse(SyntaxTreeNode labeledExpr, 
                                   Operator labelOp) {
@@ -634,7 +568,7 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
       SyntaxTreeNode child = (SyntaxTreeNode) children[i] ;
       if (! (   child.isKind(N_ConjList) 
              || child.isKind(N_DisjList))) {
-         if (!BStack.aboveReference(child.location[1])) {
+         if (!junctionListCtx.isAboveCurrent(child.location[1])) {
            throw new ParseException(
               "Item at " + child.getLocation().toString() +
               " is not properly indented inside conjunction or " + 
@@ -645,20 +579,10 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
      } ;
     }
 
-// predicate used in lookahead to discriminate between the Case Separator and
-// the box operator. Returns true if it is most likely not the separator.
-// This is a weak mechanism.
-  boolean boxDisc() {
-    Token t = getToken(1);
-    if ( t.kind == CASESEP )
-      return OperatorStack.preInEmptyTop();
-    else
-      return true;
-  }
-
   boolean caseSep() {
     Token t = getToken(1);
-    return ( t.kind == CASESEP );
+    return ( t.kind == CASESEP )
+      && junctionListCtx.isAboveCurrent( t.beginColumn );
   }
 
   boolean matchFcnConst () {
@@ -675,20 +599,30 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
     t = getNextPreviewToken( t );
    if (t.kind == LAB) {
       int count = 1;
+      boolean at = false;
       while (count != 0 ) {
         t = getNextPreviewToken( t );
         if (t.kind == LAB) count++;
         if (t.kind == RAB) count--;
+        if (t.kind == IDENTIFIER && At.equals(t.image)) at = true;
         if (t.kind == EOF) return false;
       }
+      /*******************************************************************
+      * @ is not a bindable name, so <<@>> \in is an ordinary expression. *
+      *******************************************************************/
+      if (at) return false;
       t = getNextPreviewToken( t );
       return (t.kind == IN );
     } else
     if (t.kind == IDENTIFIER) {
+      /*******************************************************************
+      * @ is not a bindable name, so @ \in is an ordinary expression.    *
+      *******************************************************************/
+      if (At.equals(t.image)) return false;
       t = getNextPreviewToken( t );
       while ( t.kind == COMMA ) {
         t = getNextPreviewToken( t );
-        if (t.kind != IDENTIFIER) return false;
+        if (t.kind != IDENTIFIER || At.equals(t.image)) return false;
         t = getNextPreviewToken( t );
       }
       return (t.kind == IN );
@@ -730,17 +664,15 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
 
   private final String msgStackToString(ParseException e) {
     StringBuffer msg;
-    String name = " *unknown* (error occurred before module header)";
-    if (mn != null) name = mn.toString();
 
     msg = new StringBuffer("***Parse Error***\n");
-    if ( expecting != emptyString ) {
+    if ( !emptyString.equals(expecting) ) {
       msg.append("Was expecting \"");
       msg.append( expecting );
       msg.append("\"\n");
     }
 
-    msg.append(e.getShortMessage());
+    msg.append(ParseExceptionExtended.getShortMessage(e));
 //    msg.append(" while parsing ");
 //    msg.append(name);
 //
@@ -847,26 +779,26 @@ if (opArgs.kind != N_OpArgs) { ToolIO.out.println("Bug: not N_OpArgs node"); };
 
   private final void bpa( String s) { // Beginning of Production Actions 
     addHeir( null );
-if (System.getProperty("TLA-StackTrace", "off").equals("on")) ToolIO.out.println("Beginning " + s);
+    this.out.log(LogLevel.TRACE, "Beginning %s", s); 
     pushMsg( s, getToken(1) );
     expecting = emptyString;
   }
 
   private final void epa() {
     popMsg();
-if (System.getProperty("TLA-StackTrace", "off").equals("on")) ToolIO.out.println("Ending " + msgStack [ msgStackCurrentSize   ]);
+    this.out.log(LogLevel.TRACE, "Ending %s", msgStack[msgStackCurrentSize]);
     Assert.check( popHeir(), EC.SANY_PARSER_CHECK_2);
  // "Assertion error in epa()" 
     expecting = emptyString;
   }
 //
 
-  Stack internals = new Stack();
+  Deque<UniqueString> internals = new ArrayDeque<UniqueString>();
 
   private final void addDependency( UniqueString s ) {
-    int lvi = internals.search( s );
-    if ( lvi < 0 )
-      dependencyList.addElement( s );
+    if (!internals.contains(s)) {
+      dependencyList.addElement(s);
+    }
   }
 
   private final UniqueString reduceString( String s ) {
@@ -917,7 +849,7 @@ private int levelOfProofStepLexeme(Token tok){
   String im = tok.image ;
   if (im.substring(1,2).equals("*")) {return -1;} ;
   if (im.substring(1,2).equals("+")) {return -2;} ;
-  return new Integer(im.substring(1, im.indexOf('>'))).intValue() ;
+  return Integer.parseInt(im.substring(1, im.indexOf('>'))) ;
     /***********************************************************************
     * The ".intValue()" added by SZ because Java 1.4 doesn't support       *
     * auto-boxing.                                                         *
@@ -970,13 +902,6 @@ private void popProofLevel() throws ParseException {
     throw new ParseException("Parser bug: an extra QED step found." ) ;
    } ;
   proofDepth-- ;
- }
-
-private void setProofLevel(int val) throws ParseException {
-  if (proofDepth < 0) {
-    throw new ParseException("Parser bug: proof step found outside proof." ) ;
-   } ;
-  proofLevelStack[proofDepth] = val;  
  }
 
 private int getProofLevel() { 
@@ -1066,7 +991,7 @@ private boolean correctLevel(Token tok) {
 
 
 PARSER_END(TLAplusParser)
-
+
 /* the default mode while skip over text, looking for the marker of a pragma, or the beginning of the spec. */
 
 TOKEN_MGR_DECLS :
@@ -1100,10 +1025,11 @@ TOKEN: {
 | < #CASEN : (<DIGIT>)+ <LETTER> ( <LETTER> | <DIGIT> | "_" )* >
 | < #LETTER: ["a"-"z", "A"-"Z"] >
 | < #DIGIT: ["0"-"9"] >
+| < #NUMBER_SET: ( "ℕ" | "ℤ" | "ℝ" ) > 
 // | < #CASESEP: "[]" >
 }
 
-
+
 /* in pragma mode, we worry only about strings and numbers */
 
 <PRAGMA> TOKEN : {
@@ -1112,7 +1038,7 @@ TOKEN: {
 }
 
 <PRAGMA> SKIP : { < ~[] > }
-
+
 /* SPEC mode is defined for TLA+ specifications. */
 
 /*
@@ -1161,9 +1087,9 @@ TOKEN: {
 | < ELSE: "ELSE" >
 // | < ENDPROOF: "ENDPROOF" | "EndProof" | "Endproof" >
 | < EXCEPT: "EXCEPT" >
-| < EXISTS: "\\E" | "\\exists" >
+| < EXISTS: "\\E" | "\\exists" | "∃" >
 | < EXTENDS: "EXTENDS" >
-| < FORALL: "\\A" | "\\forall" >
+| < FORALL: "\\A" | "\\forall" | "∀" >
 // | < FUNCTION: "FUNCTION" | "FCN" | "FUNCTIONS" | "FCNS" >
 | < IF: "IF" >
 // | < IN: "\\in" > will become a backslash op.
@@ -1212,10 +1138,10 @@ TOKEN: {
 | < WITH: "WITH" >
 | < COMMA: "," >
 | < COLON: ":" >
-| < COLONCOLON: "::" >
+| < COLONCOLON: "::" | "∷" >
 | < DOT: "." >
 | < US:   "_" >
-| < DEF: "==" >
+| < DEF: "==" | "≜" >
 // | < EQUAL: "=" >
 | < LBR: "(" >
 | < RBR: ")" >
@@ -1224,17 +1150,15 @@ TOKEN: {
 | < LSB: "[" >
 | < ARSB: "]_" >
 | < RSB: "]" >
-| < LWB: "{|" >  // Obsolete
-| < RWB: "|}" >  // Obsolete
 | < LBC: "{" >
 | < RBC: "}" >
-| < LAB: "<<" >
-| < ARAB: ">>_" >
-| < RAB: ">>" >
+| < LAB: "<<" | "⟨" >
+| < ARAB: ">>_" | "⟩_" >
+| < RAB: ">>" | "⟩" >
 | < BANG: "!" >
-| < ARROW: "->" >
-| < SUBSTITUTE: "<-" >
-| < MAPTO: "|->" >
+| < ARROW: "->" | "→" >
+| < SUBSTITUTE: "<-" | "←" >
+| < MAPTO: "|->" | "↦" >
 // | < ENDBY: "[.]">
 // | < PROOFCASE: "PROOFCASE">
 }
@@ -1249,8 +1173,7 @@ TOKEN: {
   >
 | < STRING_LITERAL:
       "\""
-      ( (~["\"", "`", "\n", "\r", "\\" ])
-      | ( "`" ( ~["'" ] )* "'")
+      ( (~["\"", "\n", "\r", "\\" ])
       | ( "\\" ["n","t","r","f","\\", "\""] )
       )*
       "\""
@@ -1268,25 +1191,25 @@ TOKEN: {
 
 <SPEC> TOKEN : { < // -> postfix
   op_57 : "'" > | <
-  op_68 : "^+" > | <
+  op_68 : "^+" | "⁺" > | <
   op_69 : "^*" > | <
   op_70 : "^#" > | < // prefix ->
   op_76 : "-." > | <
-  op_26 : "\\lnot" > | <
+  op_26 : "\\lnot" | "¬" > | <
   op_29 : "\\neg" > | <
   op_58 : "~" > | <
-  CASESEP : "[]" > | <
-  op_61 : "<>" > | <
+  CASESEP : "[]" | "□" > | <
+  op_61 : "<>" | "◇" > | <
   op_112 : "ENABLED" > | <
   op_113 : "UNCHANGED" > | <
   op_114 : "SUBSET" > | <
   op_115 : "UNION" > | <
   op_116 : "DOMAIN" > | < // infix ->
   op_1 : "//" > | <
-AND : "/\\" > | < //  op_2 : "/\" > | <
+  AND : "/\\" | "∧" > | < //  op_2 : "/\" > | <
   op_3 : "/=" > | <
   op_4 : "/" > | <
-OR : "\\/" > | <  //  op_5 : "\/" > | <
+  OR : "\\/" | "∨" > | <  //  op_5 : "\/" > | <
   op_6 : "\\approx" > | <
   op_7 : "\\asymp" > | <
   op_8 : "\\bigcirc" > | <
@@ -1301,7 +1224,7 @@ OR : "\\/" > | <  //  op_5 : "\/" > | <
   op_17 : "\\equiv" > | <
   op_18 : "\\geq" > | <
   op_19 : "\\gg" > | <
-  IN : "\\in" > | <
+  IN : "\\in" | "∈" > | <
   op_21 : "\\intersect" > | <
   op_22 : "\\union" > | <
   op_23 : "\\land" > | <
@@ -1384,13 +1307,75 @@ OR : "\\/" > | <  //  op_5 : "\/" > | <
   op_110 : "(/)" > | <
   op_111 : "(\\X)"> | <
   op_117 : "\\notin"> | <
+  op_infix_approx_uc : "≈" > | <
+  op_infix_assign_uc : "≔" > | <
+  op_infix_asymp_uc : "≍" > | <
+  op_infix_bigcirc_uc : "◯" > | <
+  op_infix_bnf_rule_uc : "⩴" > | <
+  op_infix_bullet_uc : "●" > | <
+  op_infix_cap_uc : "∩" > | <
+  op_infix_cdot_uc : "⋅" > | <
+  op_infix_circ_uc : "∘" > | <
+  op_infix_cong_uc : "≅" > | <
+  op_infix_cup_uc : "∪" > | <
+  op_infix_div_uc : "÷" > | <
+  op_infix_doteq_uc : "≐" > | <
+  op_infix_dots_2_uc : "‥" > | <
+  op_infix_dots_3_uc : "…" > | <
+  op_infix_equiv_uc : "≡" > | <
+  op_infix_excl_uc : "‼" > | <
+  op_infix_geq_uc : "≥" > | <
+  op_infix_gg_uc : "≫" > | <
+  op_infix_iff_uc : "⇔" > | <
+  op_infix_implies_uc : "⇒" > | <
+  op_infix_ld_ttile_uc : "⫤" > | <
+  op_infix_leads_to_uc : "↝" > | <
+  op_infix_leq_uc : "≤" > | <
+  op_infix_ll_uc : "≪" > | <
+  op_infix_ls_ttile_uc : "⊣" > | <
+  op_infix_neq_uc : "≠" > | <
+  op_infix_notin_uc : "∉" > | <
+  op_infix_odot_uc : "⊙" > | <
+  op_infix_ominus_uc : "⊖" > | <
+  op_infix_oplus_uc : "⊕" > | <
+  op_infix_oslash_uc : "⊘" > | <
+  op_infix_otimes_uc : "⊗" > | <
+  op_infix_plus_arrow_uc : "⇸" > | <
+  op_infix_prec_uc : "≺" > | <
+  op_infix_preceq_uc : "⪯" > | <
+  op_infix_propto_uc : "∝" > | <
+  op_infix_qq_uc : "⁇" > | <
+  op_infix_rd_ttile_uc : "⊨" > | <
+  op_infix_rs_ttile_uc : "⊢" > | <
+  op_infix_sim_uc : "∼" > | <
+  op_infix_simeq_uc : "≃" > | <
+  op_infix_sqcap_uc : "⊓" > | <
+  op_infix_sqcup_uc : "⊔" > | <
+  op_infix_sqsubset_uc : "⊏" > | <
+  op_infix_sqsubseteq_uc : "⊑" > | <
+  op_infix_sqsupset_uc : "⊐" > | <
+  op_infix_sqsupseteq_uc : "⊒" > | <
+  op_infix_star_uc : "⋆" > | <
+  op_infix_subset_uc : "⊂" > | <
+  op_infix_subseteq_uc : "⊆" > | <
+  op_infix_succ_uc : "≻" > | <
+  op_infix_succeq_uc : "⪰" > | <
+  op_infix_supset_uc : "⊃" > | <
+  op_infix_supseteq_uc : "⊇" > | <
+  op_infix_times_uc : "×" > | <
+  op_infix_uplus_uc : "⊎" > | <
+  op_infix_vertvert_uc : "‖" > | <
+  op_infix_wr_uc : "≀" > | <
   op_118 : "\\times"> | <
-  op_119 : "\\X">  
+  op_119 : "\\X">
 }
-// op_119 : dernier compteur : impact sur ClosedStart et autres !!!
+// NOTE: op_119 is the last operator token, and it is used in helper methods
+// to delineate token classes. We have to be careful to adjust those uses if
+// we ever add new operator tokens past this point; alternatively it would be
+// easier to add new operator tokens to the middle of the range.
 
 <SPEC,PRAGMA> TOKEN : /* IDENTIFIERS */ {
-  < IDENTIFIER : <CASE0> | <CASE1> | <CASE2> | <CASE3> |  <CASE6> | <CASEN> | "@" >
+  < IDENTIFIER : <CASE0> | <CASE1> | <CASE2> | <CASE3> |  <CASE6> | <CASEN> | "@" | <NUMBER_SET> >
 }
 
 // The following code has this bug: When parsing the expression "3 <4",
@@ -1472,7 +1457,7 @@ OR : "\\/" > | <  //  op_5 : "\/" > | <
 | "-" (".")* | (".")+)>
 }
 
-
+
 /* beginning of the grammar productions */
 Token
 PrefixOpToken() : {
@@ -1620,6 +1605,65 @@ InfixOpToken() : {
  | t =  <op_110>
  | t =  <op_111>
  | t = <op_117>
+ | t = <op_infix_approx_uc>
+ | t = <op_infix_assign_uc>
+ | t = <op_infix_asymp_uc>
+ | t = <op_infix_bigcirc_uc>
+ | t = <op_infix_bnf_rule_uc>
+ | t = <op_infix_bullet_uc>
+ | t = <op_infix_cap_uc>
+ | t = <op_infix_cdot_uc>
+ | t = <op_infix_circ_uc>
+ | t = <op_infix_cong_uc>
+ | t = <op_infix_cup_uc>
+ | t = <op_infix_div_uc>
+ | t = <op_infix_doteq_uc>
+ | t = <op_infix_dots_2_uc>
+ | t = <op_infix_dots_3_uc>
+ | t = <op_infix_equiv_uc>
+ | t = <op_infix_excl_uc>
+ | t = <op_infix_geq_uc>
+ | t = <op_infix_gg_uc>
+ | t = <op_infix_iff_uc>
+ | t = <op_infix_implies_uc>
+ | t = <op_infix_ld_ttile_uc>
+ | t = <op_infix_leads_to_uc>
+ | t = <op_infix_leq_uc>
+ | t = <op_infix_ll_uc>
+ | t = <op_infix_ls_ttile_uc>
+ | t = <op_infix_neq_uc>
+ | t = <op_infix_notin_uc>
+ | t = <op_infix_odot_uc>
+ | t = <op_infix_ominus_uc>
+ | t = <op_infix_oplus_uc>
+ | t = <op_infix_oslash_uc>
+ | t = <op_infix_otimes_uc>
+ | t = <op_infix_plus_arrow_uc>
+ | t = <op_infix_prec_uc>
+ | t = <op_infix_preceq_uc>
+ | t = <op_infix_propto_uc>
+ | t = <op_infix_qq_uc>
+ | t = <op_infix_rd_ttile_uc>
+ | t = <op_infix_rs_ttile_uc>
+ | t = <op_infix_sim_uc>
+ | t = <op_infix_simeq_uc>
+ | t = <op_infix_sqcap_uc>
+ | t = <op_infix_sqcup_uc>
+ | t = <op_infix_sqsubset_uc>
+ | t = <op_infix_sqsubseteq_uc>
+ | t = <op_infix_sqsupset_uc>
+ | t = <op_infix_sqsupseteq_uc>
+ | t = <op_infix_star_uc>
+ | t = <op_infix_subset_uc>
+ | t = <op_infix_subseteq_uc>
+ | t = <op_infix_succ_uc>
+ | t = <op_infix_succeq_uc>
+ | t = <op_infix_supset_uc>
+ | t = <op_infix_supseteq_uc>
+ | t = <op_infix_times_uc>
+ | t = <op_infix_uplus_uc>
+ | t = <op_infix_vertvert_uc>
+ | t = <op_infix_wr_uc>
  | t = <op_118>
  | t = <op_119>
  ) { return t; }
@@ -1642,26 +1686,13 @@ CompilationUnit() : {
   belchDEF();
 }{
   [ Prelude() ]
-  tempASTN = Module() { token_source.SwitchTo(0); }
-    /***********************************************************************
-    * In the classic practice of documentation by identifier name, we      *
-    * find that the definition of SwitchTo in                              *
-    * ConfigurationTokenManager.java is                                    *
-    *                                                                      *
-    *    static public void SwitchTo(int lexState)                         *
-    *                                                                      *
-    * so its argument seems to be a lexical state.  We also find in        *
-    * that file                                                            *
-    *                                                                      *
-    *    static int defaultLexState = 0;                                   *
-    *                                                                      *
-    * leading us to guess that this is setting the lexical state to        *
-    * DEFAULT.                                                             *
-    ***********************************************************************/
+  tempASTN = Module() {
+    // Reset tokenizer state to default value after parsing module.
+    token_source.SwitchTo(token_source.defaultLexState);
+  }
 
   { return tempASTN;}
 }
-/* SwitchTo is used to reset the state of the tokenizer */
 
 void Prelude() : { } {
   <BEGIN_PRAGMA> ( <NUMBER> | <IDENTIFIER> )*
@@ -1672,7 +1703,7 @@ Module() : {
   Token t;
   SyntaxTreeNode lSTN[] = new SyntaxTreeNode[ 4 ];
   bpa( "Module definition" );
-  internals.push( null );
+  final int stackLevel = internals.size();
   Object pop = null;
 } {
 { expecting = "---- MODULE"; }
@@ -1683,8 +1714,8 @@ Module() : {
   lSTN[2] =  Body()
 { expecting = "==== or more Module body"; }
   lSTN[3] =  EndModule()
-{ do { pop = internals.pop(); } while (pop != null );
-  internals.push( lSTN[0].zero[1].image );
+{ while (internals.size() > stackLevel) { internals.removeFirst(); }
+  internals.addFirst(lSTN[0].zero[1].image);
   epa(); return new SyntaxTreeNode( mn, N_Module, lSTN ); }
 }
 
@@ -1716,7 +1747,7 @@ EndModule() : {
     lSTN[0] = new SyntaxTreeNode(mn, t);
     return new SyntaxTreeNode(mn, N_EndModule, lSTN ); }
 }
-
+
 SyntaxTreeNode
 Extends() : {
   SyntaxTreeNode tn;
@@ -1791,7 +1822,7 @@ ParamDeclaration() : {
   SyntaxTreeNode tn, sn[];
   Token t;
   bpa("Parameter declaration");
-  expecting = "CONSTANT";
+  expecting = TLAConstants.KeyWords.CONSTANT;
 } {
   tn = ParamSubDecl()  { addHeir(tn); }
 {expecting = "Identifier, operator or _";}
@@ -2190,11 +2221,6 @@ Substitution() : {
   SyntaxTreeNode zn[] = new SyntaxTreeNode[3];
   SyntaxTreeNode tn = null;
   Token t;
-  anchor = null;
-    /***********************************************************************
-    * See the comments for the declaration of anchor to see what this is   *
-    * being used for.                                                      *
-    ***********************************************************************/
   String n;
   bpa("Substitution");
 } {
@@ -2215,72 +2241,6 @@ expecting = "Expression or Op. Symbol"; }
   tn = OpOrExpr()
   { epa(); zn[2] = tn; return new SyntaxTreeNode(mn, N_Substitution, zn ); }
 }
-
-/***************************************************************************
-* Substitution ::=                                                         *
-*     ( Identifier | NonExpPrefixOp | InfixOp | PostfixOp)                 *
-*     <SUBSTITUTE> ( <op_76> | Lambda | Expression )                       *
-*                                                                          *
-* Note: <op_76> is "-.", the prefix - operator.                            *
-*       <SUBSTITUTE> is "<-"                                               *
-*                                                                          *
-* Modified 27 March 2007 by LL to allow Lambda substitutions.              *
-***************************************************************************/
-SyntaxTreeNode
-OldSubstitution() : {
-  SyntaxTreeNode zn[] = new SyntaxTreeNode[3];
-  SyntaxTreeNode tn = null;
-  Token t;
-  anchor = null;
-    /***********************************************************************
-    * See the comments for the declaration of anchor to see what this is   *
-    * being used for.                                                      *
-    ***********************************************************************/
-  String n;
-  bpa("Substitution");
-} {
-  ( tn = Identifier() { zn[0] = tn; }
-/*
-  | LOOKAHEAD( <OpSymbol>, { isPrefixDeclOp( getToken(1) )  } ) tn = NonExpPrefixOp() { zn[0] = tn; }
-  | LOOKAHEAD( <OpSymbol>, { isInfixOp( getToken(1) )  } ) tn = InfixOp() { zn[0] = tn; }
-  | LOOKAHEAD( <OpSymbol>, { isPostfixOp( getToken(1) )  } ) tn = PostfixOp() { zn[0] = tn; }
-*/
-  | tn = NonExpPrefixOp() { zn[0] = tn; }
-  | tn = InfixOp() { zn[0] = tn; }
-  | tn = PostfixOp() { zn[0] = tn; }
-  )
-{ expecting = "<-"; }
-  t = <SUBSTITUTE> { n = tn.getImage();
-     zn[1] = new SyntaxTreeNode(mn, t);
-expecting = "Expression or Op. Symbol"; }
-  try {
-    ( LOOKAHEAD( <op_76> )
-    t = <op_76> {
-      SyntaxTreeNode zzn[] = new SyntaxTreeNode[2];
-      zzn[0] = new SyntaxTreeNode( mn, N_IdPrefix, new SyntaxTreeNode[0] );
-      zzn[1] =  new SyntaxTreeNode( mn, N_NonExpPrefixOp, t );
-      tn = new SyntaxTreeNode( mn, N_GenNonExpPrefixOp, zzn );
-    }
-|   tn = Expression() 
-|   tn = Lambda()
-)
-  } catch ( ParseException e ) {
-// first things first - restore evaluation stack
-    if ( OperatorStack.isWellReduced() )
-      OperatorStack.popStack();
-    else
-      throw e;
-// check the nature of the node returned. It can only be a GenOp. */
-// should be reviewed - N_GenNonExpPrefixOp may be unnecessary because -. has been checked.
-    if ( ( anchor != null )
-       &&( anchor.isKind( N_GenPrefixOp ) || anchor.isKind( N_GenInfixOp ) || anchor.isKind( N_GenPostfixOp ) || anchor.isKind( N_GenNonExpPrefixOp ) ) ) {
-       tn = anchor; anchor = null;
-    } else
-       throw e;
-  }
-  { epa(); zn[2] = tn; return new SyntaxTreeNode(mn, N_Substitution, zn ); }
-}
-
 
 SyntaxTreeNode
 PrefixOp() : {
@@ -2326,9 +2286,33 @@ SyntaxTreeNode
 Identifier() : {
   Token t;
 }{
+  t = <IDENTIFIER> {
+    /***********************************************************************
+    * !@ never reaches this action. BangExt's lookahead rejects @ as an   *
+    * identifier alternative, and StructOp consumes it. Syntactic          *
+    * lookahead scans the IDENTIFIER token and does not execute this      *
+    * action.                                                              *
+    ***********************************************************************/
+    if (At.equals(t.image)) {
+      throw new ParseException(
+          "The @ symbol has special syntactic meaning and cannot be used as an ordinary declared identifier at line "
+          + t.beginLine + ", column " + t.beginColumn + ".");
+    }
+    return new SyntaxTreeNode(mn, t);
+  }
+}
+
+/***************************************************************************
+* An identifier used as an expression, including @. Binding positions call *
+* Identifier(), which rejects @.                                           *
+***************************************************************************/
+SyntaxTreeNode
+ExprIdentifier() : {
+  Token t;
+}{
   t = <IDENTIFIER> { return new SyntaxTreeNode(mn, t); }
 }
-
+
 /***************************************************************************
 * Assumption ::= ( <ASSUME> | <ASSUMPTION> )                               *
 *                  ( Identifier <DEF> )? Expression                        *
@@ -2525,52 +2509,6 @@ NewSymb () : {
     epa(); return new SyntaxTreeNode( mn, N_NewSymb, sn); } 
 }
 
-
-// NumberedAssumeProve() commented out 5 Mar 2007 by LL
-// number . sequence 
-// SyntaxTreeNode
-// NumberedAssumeProve () : {
-//   SyntaxTreeNode tn;
-//   Token t;
-//   boolean b = false;
-//   bpa("Numbered Assume-Prove");
-// }{
-//   [ LOOKAHEAD(2)
-//     t = <NUMBER_LITERAL>  { addHeir( new SyntaxTreeNode(mn, t) );
-// expecting = "."; }
-//     t = <DOT> {
-//       BStack.newReference(t.endColumn, ASSUME); b = true;
-//       addHeir( new SyntaxTreeNode(mn, t) );
-// expecting = "Assume-Prove, Assume-Decl or expression"; } ]
-//   ( tn = AssumeProve()
-//   | LOOKAHEAD( { IsNotExpression() } ) tn = AssumeDecl()
-//   | tn = Expression() ) /* XXX parser confusion here !!! */
-//   { if (b) BStack.popReference();
-//     addHeir(tn);
-//     SyntaxTreeNode sn[] = getLastHeirs();
-//     epa(); return new SyntaxTreeNode( mn, N_NumberedAssumeProve, sn); }
-// }
-
-// AssumeDecl() commented out 27 March 2007; it seems to be left over
-//   from the old proof grammar.
-// SyntaxTreeNode
-// AssumeDecl () : {
-//   SyntaxTreeNode zn[] = null;
-//   SyntaxTreeNode tn;
-//   Token t;
-//   bpa("Assume Decl.");
-// }{
-//   ( tn = VariableDeclaration() { zn = new SyntaxTreeNode[1]; zn[0] = tn; }
-//   | ( tn = ParamDeclaration() {
-//         zn = new SyntaxTreeNode[2]; zn[0] = tn;
-// expecting = "optional \\in or ..."; }
-//       zn[1] = MaybeBound() )
-//   | LOOKAHEAD (2) tn = OperatorOrFunctionDefinition() { zn = new SyntaxTreeNode[1]; zn[0] = tn; }
-//   | tn = Instance() { zn = new SyntaxTreeNode[1]; zn[0] = tn; } )
-//   { epa();
-//     return new SyntaxTreeNode( mn, N_AssumeDecl, zn );  }
-// }
-
 SyntaxTreeNode
 MaybeBound() : {
   SyntaxTreeNode zn[] = null;
@@ -2586,9 +2524,6 @@ expecting = "Expression"; }
     zn[1] = Expression()  ]
   { epa(); return new SyntaxTreeNode( mn, N_MaybeBound, zn); }
 }
-
-
-
 
 /***************************************************************************
 * Theorem ::= ( <THEOREM> | <PROPOSITION> )                                *
@@ -2633,8 +2568,6 @@ expecting = "=="; }
     epa(); return new SyntaxTreeNode( mn, N_Theorem, sn); }
 }
 
-
-
 /***************************************************************************
 * The Grammar of Proofs                                                    *
 *  XXXXXXX THIS IS OBSOLETE                                                *
@@ -2657,12 +2590,7 @@ expecting = "=="; }
 * Step ::=   N_DefStep                                                     *
 *          | N_UseOrHide                                                   *
 *          | N_NonLocalInstance                                            *
-*          | N_NumerableStep                                               *
 *          | N_QEDStep                                                     *
-*                                                                          *
-* NumerableStep ==    ExprStep                                             *
-*                   | NumberedStep                                         *
-*                   | UnnumberedStep                                       *
 *                                                                          *
 * DefStep ::= (<DEFINE>)? OperatorOrFunctionDefinition                     *
 *                                                                          *
@@ -2686,7 +2614,6 @@ expecting = "=="; }
 *     (InnerProof)?                                                        *
 ***************************************************************************/
 
-
 SyntaxTreeNode
 Proof() : {
 /***************************************************************************
@@ -2735,7 +2662,9 @@ Proof() : {
    tn = QEDStep() 
    { addHeir(tn);
      SyntaxTreeNode sn[] = getLastHeirs();
-     tn = new SyntaxTreeNode(mn, N_Proof, sn ); }
+     tn = new SyntaxTreeNode(mn, N_Proof, sn );
+     tn.setProofLevel(this.getProofLevel());
+   }
 )
  { 
    epa(); 
@@ -2850,10 +2779,7 @@ QEDStep() : {
           || (t.kind == ProofStepDotLexeme)) {
         tn.originalImage = tn.image ;
         tn.image = correctedStepNum(t) ;
-// ToolIO.out.println("correcting " + tn.originalImage) ;
        } ;
-// ToolIO.out.println("xyz: t.image = " + t.image + ", correctedImage = " 
-// + tn.image + ", t.kind = " + t.kind ) ;
 
       addHeir(tn) ; 
       expecting = "QED" ;
@@ -2909,8 +2835,6 @@ SyntaxTreeNode Step() : {
         tn.originalImage = tn.image ;
         tn.image = correctedStepNum(t) ;
        } ;
-// ToolIO.out.println("xyz2: t.image = " + t.image + ", correctedImage = " 
-// + tn.image + ", t.kind = " + t.kind ) ;
       addHeir(tn) ;
       expecting = "proof step";
     }
@@ -3150,248 +3074,14 @@ AssertStep() : {
     }
 }
 
-// SyntaxTreeNode
-// NumerableStep() : {
-// /***************************************************************************
-// * Returns an N_NumerableStep node, which has the syntax                    *
-// *                                                                          *
-// *  ( <ProofStep[Dot]Lexeme> (N_NonExprBody node)                           *
-// *   | N_NonExprBody node )                                                 *
-// *  ( N_Proof node | N_TerminalProof node)?                                 *
-// ***************************************************************************/
-//  Token t = null;
-//  SyntaxTreeNode tn = null;
-//  boolean mayHaveProof = true ;
-//  bpa("NumerableStep") ;
-//  }{( LOOKAHEAD(2)
-//      (t = <ProofStepLexeme> | t = <ProofStepDotLexeme>)
-//      { tn = new SyntaxTreeNode(mn, t) ;
-//        addHeir(tn); 
-//        if ((proofDepth > 0) && (proofLevelStack[proofDepth-1] == -1)){
-//          throw new ParseException(tn.getLocation() + 
-//                     ": numbered step inside unnumbered proof.");
-//         } ;
-//        if (!correctLevel(t)) {
-//          throw new ParseException(tn.getLocation() + 
-//                     ": step number has incorrect level.");
-//         } ;
-//       }
-//      ( (t = <CASE> {addHeir(new SyntaxTreeNode(mn, t)); })?          // XXXX
-// //     ^^^^^^^^^^^
-// // javacc generates the following warning here:
-// //   Choice conflict in [...] construct at line 2700, column 8.
-// //   Expansion nested within construct and expansion following construct
-// //   have common prefixes, one of which is: "CASE"
-// //   Consider using a lookahead of 2 or more for nested expansion.
-// //
-// // This conflict is between "<1>2.  CASE expr" and 
-// // "<1>2.  CASE p -> ...".  This is an inherent ambiguity that arises
-// // from the use of "CASE" as a keyword here.  Javacc resolves
-// // conflicts by choosing the first successful match.  Here, this
-// // means that "<1>2.  CASE p -> ..." is parsed as
-// //
-// //      <ProofStepDotLexeme> <CASE> Expression()
-// //
-// // causing an error when it tries to parse "-> ..." as an expression.
-// 
-// 
-// 
-//        tn = Expression() {addHeir(tn);                               // XXXX
-//                           mayHaveProof = true ;}   // XXXX
-//       |                                                              // XXXX
-//         tn = NonExprBody() {addHeir(tn);
-//                             mayHaveProof = nonExprBodyMayHaveProof;}
-//       )                                                              // XXXX
-//    | t = <CASE> {addHeir(new SyntaxTreeNode(mn, t)); }             // XXXX
-//      tn = Expression() {addHeir(tn);                               // XXXX
-//                         mayHaveProof = nonExprBodyMayHaveProof;} // XXXX
-// 
-//    | tn = NonExprBody() 
-//        { addHeir(tn); 
-//          mayHaveProof = nonExprBodyMayHaveProof;
-//          if (getProofLevel() == -2)
-//            { setProofLevel(-1) ;
-//           }
-//          else {
-//           if (getProofLevel() != -1) {
-//          throw new ParseException(tn.getLocation() + 
-//                     ": Unnumbered step in numbered proof.");
-//             }
-//           }
-//       }
-//   )
-//   ( LOOKAHEAD( {mayHaveProof && beginsProof(getToken(1))} )
-//      tn = Proof() 
-//      { addHeir(tn) ; }
-//   )?
-//   { SyntaxTreeNode sn[] = getLastHeirs();
-//     epa(); 
-//     return new SyntaxTreeNode(mn, N_NumerableStep, sn);
-//   }
-// }
-
-// /***************************************************************************
-// * Hack: In addition to returning a node, NonExprBody() needs to return a   *
-// * boolean saying whether or not the statement it is returning can have a   *
-// * proof.  It does this by setting the field nonExprBodyMayHaveProof.       *
-// ***************************************************************************/
-// SyntaxTreeNode
-// NonExprBody() : {
-//  SyntaxTreeNode tn = null;
-//  Token t = null;
-//  nonExprBodyMayHaveProof = false ;
-//  bpa("NonExprBody") ;
-// }{ (  LOOKAHEAD(2)
-//       (t = <SUFFICES>    { addHeir(new SyntaxTreeNode(mn, t)); }) ? 
-//       tn = AssumeProve() { addHeir(tn) ; 
-//                            nonExprBodyMayHaveProof = true;}
-//     | LOOKAHEAD(2)
-//       ( t = <PROVE> | t = <SUFFICES>)   // | t = <PROOFCASE>
-//       { addHeir(new SyntaxTreeNode(mn, t));  
-//         expecting = "expression";}
-//       tn = Expression() { addHeir(tn) ; 
-//                           nonExprBodyMayHaveProof = true;}
-//     | t = <HAVE> { addHeir(new SyntaxTreeNode(mn, t)) ;   
-//                    expecting = "expression";}
-//       tn = Expression() { addHeir(tn) ; }
-//     | t = <TAKE> { addHeir(new SyntaxTreeNode(mn, t)) ;    
-//                    expecting = "identifier";}
-//       ( LOOKAHEAD (  <IDENTIFIER> (<COMMA> <IDENTIFIER>)* <IN>
-//                    | <LAB>) 
-//         tn = QuantBound() { addHeir(tn) ;  
-//                             expecting = "comma or step";}
-//         ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); 
-//                         expecting = "identifier or tuple of identifiers";}
-//           tn = QuantBound() { addHeir(tn) ;  
-//                               expecting = "comma or proof step";}
-//         )*
-//       |  
-//         tn = Identifier() { addHeir(tn) ; 
-//                              expecting = "comma or proof step";}
-//          ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); 
-//                           expecting = "identifier";}
-//            tn = Identifier() { addHeir(tn) ;  
-//                                expecting = "comma or proof step";}
-//          )*
-//       )
-// 
-//     | t = <WITNESS> { addHeir(new SyntaxTreeNode(mn, t)) ;     
-//                       expecting = "expression";}
-//       tn = Expression() { addHeir(tn) ; }
-//       /*********************************************************************
-//       * Note: The semantic phase must determine if this is expr \in expr,  *
-//       * or <<expr, ...  , expr>> \in expr, or just expr.                   *
-//       *********************************************************************/
-//       ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); 
-//                         expecting = "expression";}
-//         tn = Expression() { addHeir(tn) ;  
-//                             expecting = "comma or colon";}
-//       )*
-//       
-//     | t = <PICK> { addHeir(new SyntaxTreeNode(mn, t)) ;  
-//                    expecting = "identifier";}
-//       ( LOOKAHEAD ( <IDENTIFIER> ( <COMMA> <IDENTIFIER> )* <COLON> ) 
-//                           /* CommaList Identifier */
-//         tn = Identifier() { addHeir(tn) ; 
-//                              expecting = "comma, or colon";}
-//          ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); 
-//                           expecting = "identifier";}
-//            tn = Identifier() { addHeir(tn) ;  
-//                                expecting = "comma or colon";}
-//          )*
-//       |  
-//         tn = QuantBound() { addHeir(tn) ;  
-//                             expecting = "comma or colon";}
-//         ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); 
-//                         expecting = "identifier or tuple of identifiers";}
-//           tn = QuantBound() { addHeir(tn) ;  
-//                               expecting = "comma or colon";}
-//         )*
-//        )
-//        t = <COLON> { addHeir( new SyntaxTreeNode(mn, t) );  
-//                      expecting = "expression";}
-//        tn = Expression() { addHeir(tn) ; }
-//        { nonExprBodyMayHaveProof = true;}
-//    )
-//   { SyntaxTreeNode sn[] = getLastHeirs();
-//     epa(); 
-//     return new SyntaxTreeNode(mn, N_NonExprBody, sn);
-//   }
-// }
-
-
-
-/***************************************************************************
-* The GeneralId() production is not used and can be deleted.  The parser   *
-* uses Java code to construct N_GeneralId nodes inside Extension(),        *
-* NoOpExtension(), and BraceCases()                                        *
-***************************************************************************/
-SyntaxTreeNode
-GeneralId() : {
-  SyntaxTreeNode zn[] = new SyntaxTreeNode[2];
-  Token t;
-  bpa("General ID");
-}{
-  zn[0] = IdPrefix()
-  zn[1] = Identifier()
-  { epa(); return new SyntaxTreeNode( mn, N_GeneralId, zn); }
-}
-
-SyntaxTreeNode
-IdPrefix() : {
-  SyntaxTreeNode tn;
-  bpa("ID Prefix");
-}{
-  ( LOOKAHEAD( IdPrefixElement() )
-    tn = IdPrefixElement(){ addHeir( tn ); } )*
-  { SyntaxTreeNode sn[] = getLastHeirs();
-    epa(); return new SyntaxTreeNode(mn, N_Proof, sn ); }
-}
-
-SyntaxTreeNode
-IdPrefixElement() : {
-  SyntaxTreeNode tn;
-  Token t;
-  bpa("ID Prefix Element");
-}{
-  tn = Identifier() { addHeir( tn ); }
-  [ tn = OpArgs(){ addHeir( tn ); } ]
-  t = <BANG> { addHeir( new SyntaxTreeNode(mn, t) ); }
-  { SyntaxTreeNode sn[] = getLastHeirs();
-    epa(); return  new SyntaxTreeNode(mn, N_IdPrefixElement, sn); }
-}
-
 SyntaxTreeNode
 ParenthesesExpression() : {
   SyntaxTreeNode tn;
-//  BStack.newReference(0, LBR);
 } {
   ( tn = ParenExpr() | tn = BraceCases() | tn = SBracketCases()
-  | tn = SetExcept() | tn = TupleOrAction()  | tn = FairnessExpr() 
+  | tn = TupleOrAction()  | tn = FairnessExpr() 
 )
-  {  return tn; } // BStack.popReference();
-}
-
-SyntaxTreeNode
-ClosedExpressionOrOp() : {
-  SyntaxTreeNode tn;
-  Token t;
-} {
-  ( tn = ElementaryExpression() | tn = ParenthesesExpression() )
-  { return tn; }
-}
-
-/***************************************************************************
-* The following does not seem to be used anywhere.                         *
-***************************************************************************/
-SyntaxTreeNode
-ClosedExpressionOnly() : {
-  SyntaxTreeNode tn;
-} {
-  tn = ClosedExpressionOrOp()
-  { if ( isGenOp( tn ) ) throw new ParseException( "Encountered unexpected Operator" );
-    else return tn;
-  }
+  {  return tn; }
 }
 
 SyntaxTreeNode
@@ -3400,22 +3090,6 @@ OpenExpression() : {
 } {
   ( tn = SomeQuant() | tn = SomeTQuant() | tn = IfThenElse()
   | tn = Case() | tn = LetIn() | tn = UnboundOrBoundChoose() )
-  { return tn; }
-}
-
-/*
-  L.GeneralId, L.OpApplication, L.String, L.Number, L.GenOp...
-*/
-SyntaxTreeNode
-ElementaryExpression() : {
-  SyntaxTreeNode tn;
-  Token t;
-  bpa("Elementary expression");
-} {
-  ( tn = Extension() /* may return GeneralId, GenOp.. or OpApplication */
-  | tn = String() { epa(); }
-  | tn = Number() { epa(); }
-  )
   { return tn; }
 }
 
@@ -3455,82 +3129,6 @@ Number() : {
       kind = N_Number;
     }
     return new SyntaxTreeNode(mn, kind, sn); }
-}
-
-SyntaxTreeNode
-Extension() : {
-  SyntaxTreeNode last = null, tid, top = null;
-  Token t = null;
-  SyntaxTreeNode heirs[];
-} {
-  (//  LOOKAHEAD( { isPrefixOp( getToken(1) )  } )
-      top = PrefixOp() {
-        heirs = new SyntaxTreeNode[2];
-        heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, getLastHeirs() );
-        heirs[1] = top;
-        last = new SyntaxTreeNode( mn, N_GenPrefixOp, heirs );
-        epa();
-      }
-  |// LOOKAHEAD( { isInfixOp( getToken(1) )  } )
-      top = InfixOp() {
-        heirs = new SyntaxTreeNode[2];
-        heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, getLastHeirs() );
-        heirs[1] = top;
-        last =  new SyntaxTreeNode( mn, N_GenInfixOp, heirs );
-        epa();
-      }
-  |// LOOKAHEAD( { isPostfixOp( getToken(1) )  } )
-      top = PostfixOp() {
-        heirs = new SyntaxTreeNode[2];
-        heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, getLastHeirs() );
-        heirs[1] = top;
-        last =  new SyntaxTreeNode( mn, N_GenPostfixOp, heirs );
-        epa();
-      }
-  | tid = Identifier()
-    [ top = OpArgs() ]
-// ^^^  
-// Warning 1  -- Eliminated in SANY2
-    [ t = <BANG> {
-        if ( top == null ) {
-          heirs = new SyntaxTreeNode[2];
-          heirs[1] = new SyntaxTreeNode( mn, t );
-        } else {
-          heirs = new SyntaxTreeNode[3];
-          heirs[1] = top;
-          heirs[2] = new SyntaxTreeNode(mn, t );
-        }
-        heirs[0] = tid;
-        SyntaxTreeNode current = new SyntaxTreeNode( mn, N_IdPrefixElement, heirs );
-        addHeir( current );
-      }
-      last = Extension() ]
-    { if ( last == null ) {
-         if ( top == null ) {
-           heirs = new SyntaxTreeNode[2];
-           heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, getLastHeirs() );
-           heirs[1] = tid;
-           last = new SyntaxTreeNode( mn, N_GeneralId, heirs );
-         } else {
-/* XXX Wrong.
-           addHeir( tid );
-           tid = new SyntaxTreeNode( mn, N_GeneralId, getLastHeirs() );
-*/
-           heirs = new SyntaxTreeNode[2];
-           heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, getLastHeirs() );
-           heirs[1] = tid;
-           tid = new SyntaxTreeNode( mn, N_GeneralId, heirs );
-
-           heirs = new SyntaxTreeNode[2];
-           heirs[0] = tid;
-           heirs[1] = top;
-           last = new SyntaxTreeNode( mn, N_OpApplication, heirs );
-         }
-         epa();
-      }
-    }
-  )
-  { return last; }
 }
 
 SyntaxTreeNode
@@ -3643,7 +3241,7 @@ int kind ;
             (<COMMA> | <RBR> | <DEFBREAK> | <LOCAL> | <INSTANCE> | 
               <THEOREM> | <ASSUME> | <END_MODULE> | <SEPARATOR> | <_BM0>
               | <ASSUMPTION> | <CONSTANT> | <VARIABLE> | <RECURSIVE> ),
-             {   BStack.aboveReference( getToken(1).beginColumn)
+             {   junctionListCtx.isAboveCurrent( getToken(1).beginColumn)
              } )           
   (   tn = NonExpPrefixOp() {kind = N_GenNonExpPrefixOp;}
     | tn = InfixOp()        
@@ -3661,9 +3259,9 @@ int kind ;
     heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, ( SyntaxTreeNode []) null );
     heirs[1] = tn;
     tn = new SyntaxTreeNode(mn, kind, heirs); }
-| LOOKAHEAD( <LAMBDA>,  {BStack.aboveReference( getToken(1).beginColumn)} )
+| LOOKAHEAD( <LAMBDA>,  {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)} )
     /***********************************************************************
-    * Need the BStack.aboveReference check to make sure that the LAMBDA    *
+    * Need the junction list column check to make sure that the LAMBDA     *
     * is properly indented with respect to any enclosing dis/conjunction   *
     * list.  However, without the <LAMBDA>, the lookahead would succeed    *
     * and the next production would be executed even if it shouldn't       *
@@ -3681,61 +3279,6 @@ OpSuite() : {
 SyntaxTreeNode tn; 
 }{ tn = OpOrExpr() {addHeir(tn);}
 } // OpSuite
-
-
-// void /* nodes are linked internally here : no value returned */
-// oldOpSuite() : {
-//   SyntaxTreeNode tn = null;
-//   anchor = null;
-//     /***********************************************************************
-//     * See the comments for the declaration of anchor to see what this is   *
-//     * being used for.                                                      *
-//     ***********************************************************************/
-//   Token t;
-// } {
-//   ( /***********************************************************************
-//     * This handles the operator argument "-." (token op_76)                *
-//     ***********************************************************************/
-// // XXXXX -- this won't work with the new expression syntax.
-//     t = <op_76> {
-//     tn = new SyntaxTreeNode(mn, N_NonExpPrefixOp, t); 
-//     SyntaxTreeNode heirs[] = new SyntaxTreeNode[2];
-//     heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, ( SyntaxTreeNode []) null );
-//     heirs[1] = tn;
-//     tn = new SyntaxTreeNode( mn, N_GenNonExpPrefixOp, heirs ); }
-//   | LOOKAHEAD( (<AND> | <OR>) (<COMMA>|<RBR>) )
-//       tn = InfixOp() {
-//         heirs = new SyntaxTreeNode[2];
-//         heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null );
-//         heirs[1] = tn;
-//         tn =  new SyntaxTreeNode( mn, N_GenInfixOp, heirs );
-//      }
-//   | tn = Lambda() 
-//   | try {
-//       tn = Expression()
-//     } catch ( ParseException e ) {
-// // ToolIO.out.println("Caught exception (bis)");
-// // first things first - restore evaluation stack
-//     if ( OperatorStack.isWellReduced() )
-//       OperatorStack.popStack();
-//     else
-//       throw e;
-//     /* it wasn't an expression, what was it ? */
-//     /* check the nature of the node returned. It can only be a prefixed op. */
-//     if ( ( anchor != null )
-//        &&(    anchor.isKind( N_GenPrefixOp ) 
-//            || anchor.isKind( N_GenInfixOp ) 
-//            || anchor.isKind( N_GenPostfixOp ) ) ) {tn = anchor; anchor = null;
-//       } else {
-// // ToolIO.out.println("anchor is " + anchor.toString());
-//        throw e;
-//       } // end else
-//     } // end catch.
-// )
-//     /* it wasn't an expression, what was it ?  L.GenNonExpPrefixOp | L.GenInfixOp | L.GenPostfixOp */
-//     /* check the nature of the node returned . Below Expression, it has to be a prefixed op. */
-//   { addHeir( tn ); }
-// }
 
 SyntaxTreeNode
 ParenExpr() : {
@@ -3919,11 +3462,11 @@ BraceCases() : {
         * actually an expression of type N_SubsetOf.                       *
         *******************************************************************/
         SyntaxTreeNode Hone[] = (SyntaxTreeNode[])tn.heirs();
-	if (Hone.length>1) { // better make sure it's long enough.
+        if (Hone.length>1) { // better make sure it's long enough.
           Hone = (SyntaxTreeNode[])Hone[1].heirs(); // second heir of second heir
           if ( tn.isKind( N_InfixExpr ) && Hone[1].getImage().equals("\\in") ) {
             throw new ParseException( "Form {a \\in b : c \\in d }, at line " + t.beginLine + ", is not allowed" );
-	  }
+          }
         }
         addHeir( new SyntaxTreeNode(mn, t) );}
       tn = QuantBound() { addHeir( tn );}
@@ -4075,10 +3618,8 @@ ExceptComponent () : {
                 if (isFieldNameToken( next )) next.kind = IDENTIFIER;
               }
     
-    tn = Identifier() {
-      if (tn.getUS().equals(At) ) {
-        PErrors.push( new ParseError("@ used in !.@") );
-      }
+    tn = ExprIdentifier() {
+      rejectAtField(tn);
       addHeir( tn );
     }
   |
@@ -4090,45 +3631,6 @@ ExceptComponent () : {
   )
   { SyntaxTreeNode sn[] = getLastHeirs(); epa();
     return new SyntaxTreeNode( mn, N_ExceptComponent, sn ); }
-}
-
-/***************************************************************************
-* The SetExcept non-terminal was eliminated from the grammar, but not      *
-* from the parser.                                                         *
-***************************************************************************/
-SyntaxTreeNode
-SetExcept() : {
-  SyntaxTreeNode tn;
-  Token t;
-  bpa("Set Except");
-} {
-  t = <LWB> { addHeir( new SyntaxTreeNode(mn, t) ); }
-  tn = Expression() { addHeir( tn ); }
-  t = <EXCEPT> { addHeir( new SyntaxTreeNode(mn, t) ); }
-  tn = SExceptSpec() { addHeir( tn ); }
-  ( t = <COMMA> { addHeir( new SyntaxTreeNode(mn, t) ); }
-    tn = SExceptSpec() { addHeir( tn ); } )*
-  t = <RWB> { addHeir( new SyntaxTreeNode(mn, t) ); }
-  { SyntaxTreeNode sn[] = getLastHeirs();
-    epa(); return new SyntaxTreeNode( mn, N_SetExcept, sn ); }
-}
-
-SyntaxTreeNode
-SExceptSpec() : {
-  SyntaxTreeNode zn[] = new SyntaxTreeNode[4];
-  SyntaxTreeNode tn;
-  Token t;
-  bpa("Set Expect Spec");
-} {
-  t = <BANG> { zn[0] = new SyntaxTreeNode(mn, t); }
-  zn[1] = ExceptComponent()
-  { expecting = "= or \\in"; }
-  ( t = <EQUALS> {
-      zn[2] =  new SyntaxTreeNode(mn, t); zn[2].setKind( T_EQUAL ); }
-  | t = <IN> {
-      zn[2] =  new SyntaxTreeNode(mn, t); zn[2].setKind( T_IN ); } )
-  zn[3] = Expression()  
-  { epa(); return new SyntaxTreeNode( mn, N_SExceptSpec, zn ); }
 }
 
 SyntaxTreeNode
@@ -4159,7 +3661,7 @@ NoOpExtension() : {
   last = null; top = null;
   Token t = null;
 } {
-  ( tid = Identifier()
+  ( tid = ExprIdentifier()
     [ LOOKAHEAD(2)
       top = OpArgs() ]
 // ^^^
@@ -4207,7 +3709,6 @@ ReducedExpression() : {
  | expr = ParenExpr()
  | expr = BraceCases()
  | expr = SBracketCases()
- | expr = SetExcept()
  | expr = TupleOrAction()
  ) { epa(); return expr; } 
 }
@@ -4370,10 +3871,10 @@ LetDefinitions() : {
 
 SyntaxTreeNode
 Junctions () : {
-  BStack.newReference(getToken(1).endColumn, getToken(1).kind);
+  junctionListCtx.startNewJunctionList(getToken(1).beginColumn, getToken(1).kind);
     /***********************************************************************
-    * Pushes onto BStack an element of the appropriate kind with offset    *
-    * equal to the column of the last character in the /\ or \/ token.     *
+    * Indicate start of new junction list, identified by token type and    *
+    * column of first character in the /\ or \/ token.                     *
     ***********************************************************************/
     
   bpa("AND-OR Junction");
@@ -4382,7 +3883,7 @@ Junctions () : {
   ( LOOKAHEAD( /* <BOR> | */ <OR> ) { kind = N_DisjList; } DisjList()
   | LOOKAHEAD( /* <BAND> | */ <AND> ) {kind = N_ConjList; } ConjList()
   )
-  { BStack.popReference(); 
+  { junctionListCtx.terminateCurrentJunctionList(); 
     SyntaxTreeNode sn[] = getLastHeirs();
     epa(); return new SyntaxTreeNode( mn, kind, sn); }
 }
@@ -4393,7 +3894,7 @@ DisjList() : {
 } {
   tn = JuncItem( N_DisjItem) {
     addHeir(tn); }
-  ( LOOKAHEAD( { BStack.onReference( getToken(1).endColumn, getToken(1).kind ) })
+  ( LOOKAHEAD( { junctionListCtx.isNewBullet( getToken(1).beginColumn, getToken(1).kind ) })
     tn = JuncItem( N_DisjItem) { addHeir(tn); }
   )*
 }
@@ -4404,7 +3905,7 @@ ConjList() : {
 } {
   tn = JuncItem( N_ConjItem) {
     addHeir( tn );}
-  ( LOOKAHEAD( { BStack.onReference( getToken(1).endColumn, getToken(1).kind ) })
+  ( LOOKAHEAD( { junctionListCtx.isNewBullet( getToken(1).beginColumn, getToken(1).kind ) })
     tn = JuncItem( N_ConjItem) { addHeir( tn ); }
   )*
 }
@@ -4481,11 +3982,6 @@ Lambda() : {
                        return new SyntaxTreeNode( mn, N_Lambda, sn); }
    }
 
-
-
-// boxDisc (riminate) uses preInEmptyTop
-// note that junction is processed separately.
-
 SyntaxTreeNode
 Expression() : {
   SyntaxTreeNode tn, tn0, tn1, tn2;
@@ -4495,7 +3991,7 @@ Expression() : {
   OperatorStack.newStack();
 } {
 ( LOOKAHEAD( PrefixOpToken() | <op_77> /* "-" */,
-             {BStack.aboveReference( getToken(1).beginColumn)})
+             {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
   (  tn = PrefixOp() {kind = N_GenPrefixOp;}
    | tn = InfixOp()  {kind = N_GenInfixOp;}
        /********************************************************************
@@ -4514,9 +4010,9 @@ Expression() : {
           *****************************************************************/
    }       
 )*
-( LOOKAHEAD(OpenStart(), {BStack.aboveReference( getToken(1).beginColumn)})
+( LOOKAHEAD(OpenStart(), {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
   tn = OpenExpression() { OperatorStack.pushOnStack( tn, null ); }
-| LOOKAHEAD( {BStack.aboveReference( getToken(1).beginColumn)} )
+| LOOKAHEAD( {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)} )
   ExtendableExpr() // { OperatorStack.pushOnStack( tn, null ); }
     /*********************************************************************
     * ExtendableExpr() pushes stuff on the stack.                        *
@@ -4546,9 +4042,7 @@ ExtendableExpr() : {
    ************************************************************************/
    LOOKAHEAD( /* <BAND> | <BOR> | */
             <AND> | <OR>, 
-         {   OperatorStack.preInEmptyTop() 
-           // && BStack.aboveReference( getToken(1).beginColumn) 
-         } )
+         {   OperatorStack.preInEmptyTop() } )
    tn = Junctions() { OperatorStack.pushOnStack( tn, null ); }
   |
    /************************************************************************
@@ -4561,7 +4055,7 @@ ExtendableExpr() : {
    ************************************************************************/
    tn = PrimitiveExp() { OperatorStack.pushOnStack( tn, null ); }
 )
-(  LOOKAHEAD (PostfixOp(), {BStack.aboveReference( getToken(1).beginColumn)} )
+(  LOOKAHEAD (PostfixOp(), {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)} )
    tn = PostfixOp()
      { heirs = new SyntaxTreeNode[2];
        heirs[0] = 
@@ -4571,15 +4065,16 @@ ExtendableExpr() : {
                                  lastOp);
        if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
    }
- | LOOKAHEAD(<DOT>, {BStack.aboveReference( getToken(1).beginColumn)})
+ | LOOKAHEAD(<DOT>, {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
    t = <DOT> 
      { Token next = getToken(1);
        if (isFieldNameToken( next )) next.kind = IDENTIFIER;
      }
-   LOOKAHEAD({BStack.aboveReference( getToken(1).beginColumn)})
-   tn = Identifier()
-       { OperatorStack.reduceRecord(  new SyntaxTreeNode(mn, t) , tn ); }
- | LOOKAHEAD(<LSB>, {BStack.aboveReference( getToken(1).beginColumn)})
+   LOOKAHEAD({junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
+   tn = ExprIdentifier()
+       { rejectAtField(tn);
+         OperatorStack.reduceRecord(  new SyntaxTreeNode(mn, t) , tn ); }
+ | LOOKAHEAD(<LSB>, {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
      /**********************************************************************
      * Next token is "[", so this must be function application.            *
      **********************************************************************/
@@ -4601,7 +4096,7 @@ ExtendableExpr() : {
     }
 )*   
 
-( LOOKAHEAD ( InfixOp(), {BStack.aboveReference( getToken(1).beginColumn)} )
+( LOOKAHEAD ( InfixOp(), {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)} )
   tn = InfixOp() 
    { heirs = new SyntaxTreeNode[2];
      heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null);
@@ -4611,7 +4106,7 @@ ExtendableExpr() : {
      if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
    }
   ( LOOKAHEAD( PrefixOpToken() | <op_77> /* "-" */,
-             {BStack.aboveReference( getToken(1).beginColumn)})
+             {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
     (  tn = PrefixOp() {kind = N_GenPrefixOp;}
      | tn = InfixOp()  {kind = N_GenInfixOp;}
          /********************************************************************
@@ -4630,16 +4125,16 @@ ExtendableExpr() : {
           *****************************************************************/
     }       
   )*
-  ( LOOKAHEAD(OpenStart(), {BStack.aboveReference( getToken(1).beginColumn)})
+  ( LOOKAHEAD(OpenStart(), {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
     tn = OpenExpression() { OperatorStack.pushOnStack( tn, null ); }
-  | LOOKAHEAD( {BStack.aboveReference( getToken(1).beginColumn)} )
+  | LOOKAHEAD( {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)} )
     ExtendableExpr() // { OperatorStack.pushOnStack( tn, null ); }
       /*********************************************************************
       * ExtendableExpr() pushes stuff on the stack.                        *
       *********************************************************************/
   )   
 
-| LOOKAHEAD(<COLONCOLON>, {BStack.aboveReference( getToken(1).beginColumn)})
+| LOOKAHEAD(<COLONCOLON>, {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
   t = <COLONCOLON> 
    { tn1 = new SyntaxTreeNode(mn, t) ;
      tn0 = OperatorStack.topOfStack().getNode();
@@ -4647,6 +4142,7 @@ ExtendableExpr() : {
        throw new ParseException("`::' at " + tn1.getLocation().toString()
                                  + " does not follow a label.") ;
       } ;
+     rejectAtLabel(tn0);
      OperatorStack.popCurrentTop() ;
    } // t = <COLONCOLON>
   tn2 = Expression() 
@@ -4677,12 +4173,12 @@ PrimitiveExp() : {
   Token t;
   bpa("Primitive expression") ;
 } {
-(  LOOKAHEAD (String(), {BStack.aboveReference( getToken(1).beginColumn)})
+(  LOOKAHEAD (String(), {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
    tn = String() 
  | LOOKAHEAD (<NUMBER_LITERAL>, 
-               {BStack.aboveReference( getToken(1).beginColumn)})
+               {junctionListCtx.isAboveCurrent( getToken(1).beginColumn)})
    tn = Number() 
- | ( ( ( tn0 = Identifier() 
+ | ( ( ( tn0 = ExprIdentifier() 
         | (t = <ProofStepLexeme> | t = <ProofImplicitStepLexeme>)
                 { tn0 = new SyntaxTreeNode(mn, t); 
                   if ((getProofLevel() < 0) && (proofDepth <= 0)) {
@@ -4698,10 +4194,7 @@ PrimitiveExp() : {
                     tn0.originalImage = tn0.image ;
                     tn0.image = correctedStepNum(t) ;
                    } ;
-                  
-// ToolIO.out.println("xyz-expr: t.image = " + t.image + 
-// ", correctedImage = " + tn0.image) ;
-                                                                 }
+                }
         | tn0 = InfixOp()
         | tn0 = PostfixOp()
         | LOOKAHEAD(<op_76>)
@@ -4801,7 +4294,7 @@ PrimitiveExp() : {
                 heirs[1] = (SyntaxTreeNode) lastBang[2] ;
                 tn = new SyntaxTreeNode(mn, N_OpApplication, heirs) ;
           } // else       
-      }	// else
+      } // else
      }
    )
 )
@@ -4872,109 +4365,6 @@ StructOp() : {
            return new SyntaxTreeNode(mn, N_StructOp, heirs) ; } ;
  }
 }
-
-// SyntaxTreeNode
-// oldExpression() : {
-//   /*************************************************************************
-//   * The basic production is                                                *
-//   *                                                                        *
-//   *    Expression ::= (  OpenExpression                                    *
-//   *                     | (Junctions                                       *
-//   *                         | ClosedExpressionOrOp                         *
-//   *                         | <DOT> Identifier                             *
-//   *                         | <COLONCOLON> Expression                      *
-//   *                        )+                                              *
-//   *                        ( OpenExpression )?                             *
-//   *                   )                                                    *
-//   *************************************************************************/
-//   SyntaxTreeNode tn, tn0, tn1, tn2;
-//   Token t;
-//   OperatorStack.newStack();
-// } { 
-// ( 
-//  LOOKAHEAD(OpenStart(), {BStack.aboveReference( getToken(1).beginColumn) } )
-//    tn = OpenExpression() { OperatorStack.pushOnStack( tn, null ); }
-// |   (  LOOKAHEAD( /* <BAND> | <BOR> | */ <AND> | <OR>, 
-// // ^^^ 
-// // Warning 4 -- Eliminated in SANY2
-//          { OperatorStack.preInEmptyTop() && 
-//            BStack.aboveReference( getToken(1).beginColumn) } )
-//        tn = Junctions() { OperatorStack.pushOnStack( tn, null ); }
-//      | LOOKAHEAD( {    ClosedStart(getToken(1)) 
-//                    && boxDisc()  
-//                         /***************************************************
-//                        * \equiv                                            *
-//                        *   (token is "[]" => it's the temporal operator)   *
-//                         ***************************************************/
-//                    && BStack.aboveReference( 
-//                                 getToken(1).beginColumn) })
-//        tn = ClosedExpressionOrOp() {
-//           anchor = tn; // XXX is this correct ? Why had it disappered ? 
-//                        // This is the only place where anchor is set it seems.
-//           /*****************************************************************
-//           * If tn is an operator, push it on the stack and, if it's not    *
-//           * the only thing on the stack, then reduce the stack.            *
-//           * Otherwise, just push it on the stack.                          *
-//           *****************************************************************/
-//           if ( isGenOp( tn ) ) {
-//             OperatorStack.pushOnStack( tn, lastOp );
-//             if (OperatorStack.size() != 1)
-//               OperatorStack.reduceStack();
-// // else
-// // ToolIO.out.println("size of 1");
-//           } else OperatorStack.pushOnStack( tn, null );
-//         }
-//      | 
-//        t = <DOT> { 
-//         Token next = getToken(1);
-//         if (isFieldNameToken( next )) next.kind = IDENTIFIER;
-//        }
-//        tn = Identifier()
-//        { OperatorStack.reduceRecord(  new SyntaxTreeNode(mn, t) , tn ); }
-//      |
-//        t = <COLONCOLON> {
-//         tn1 = new SyntaxTreeNode(mn, t) ;
-//         tn0 = OperatorStack.topOfStack().getNode();
-//         if (! isLabel(tn0)) {
-//           throw new ParseException("`::' at " + tn1.getLocation().toString()
-//                                     + " does not follow a label.") ;
-//          } ;
-//         OperatorStack.popCurrentTop() ;
-//        } // t = <COLONCOLON>
-//        tn2 = Expression() {
-// // String str = "null" ;
-// // if (lastOp != null) { str = lastOp.toString(); } ;
-// // ToolIO.out.println("lastOp after parsing labeled expression is: " + str);
-//         if (! labelDoesNotChangeParse(tn2, lastOp)) {
-//           /*****************************************************************
-//           * Note: if tn1 is a prefix, infix, or postfix expression, then   *
-//           * I believe (perhaps naively) that lastOp will be its operator.  *
-//           *****************************************************************/
-//           throw new ParseException(
-//              "Removing label at " + tn0.getLocation().toString() +
-//              " would change expression parsing.") ;
-//           } ;
-//         SyntaxTreeNode labelHeirs[] = {tn0, tn1, tn2} ;
-//         tn = new SyntaxTreeNode(N_Label, labelHeirs) ;
-//         OperatorStack.pushOnStack( tn, null );
-//       }
-//   )+
-//   [ LOOKAHEAD( OpenStart(), {BStack.aboveReference( getToken(1).beginColumn) } )
-//     tn = OpenExpression() { OperatorStack.pushOnStack( tn, null ); } ]
-// )
-//  { tn = OperatorStack.finalReduce();
-//    if (tn==null) throw new ParseException( " Couldn't reduce expression stack.");
-//    OperatorStack.popStack();
-//    return tn; }
-// } // Expression()
-
-/* Obsolete
-void
-ClosedStart() : {
-}{
-  <IDENTIFIER> | <STRING_LITERAL> | <NUMBER_LITERAL> | <LBR> | <LSB> | <LAB> | <LBC> | <LWB> | <OpSymbol> | <OR> | <AND> | <WF> | <SF>
-}
-*/
 
 void
 OpenStart() : {

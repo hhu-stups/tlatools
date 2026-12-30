@@ -25,25 +25,25 @@
  ******************************************************************************/
 package tlc2.tool;
 
-import tlc2.util.SetOfStates;
-
 public interface INextStateFunctor extends IStateFunctor {
-
-	Object addElement(final TLCState s, final Action a, final TLCState t);
 	
 	public static class InvariantViolatedException extends StatefulRuntimeException {
-		
+		public InvariantViolatedException() {
+			super("Invariant violated");
+		}
 	}
 
-	default Object addElement(TLCState state) {
+	Object addElement(final TLCState s, final Action a, final TLCState t);
+
+	default Object addElement(final TLCState state) {
 		throw new UnsupportedOperationException();
 	}
 
-	default boolean hasStates() {
-		throw new UnsupportedOperationException();
+	default void incrementStatesGenerated(long sz) {
 	}
-	
-	default SetOfStates getStates() {
-		return new SetOfStates(0);
+
+	default boolean halt() {
+		//no-op
+		return false;		
 	}
 }

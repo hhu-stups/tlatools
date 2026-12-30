@@ -1,4 +1,5 @@
 // Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 13:33:44 PST by lamport
 //      modified on Thu Jan 10 18:41:04 PST 2002 by yuanyu
 
@@ -9,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionService;
@@ -19,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import tlc2.TLC;
 import tlc2.TLCGlobals;
@@ -40,6 +43,7 @@ import tlc2.util.LongVec;
 import tlc2.util.NoopStateWriter;
 import tlc2.util.SetOfStates;
 import tlc2.util.statistics.IBucketStatistics;
+import tlc2.value.impl.CounterExample;
 import util.Assert;
 
 public class LiveCheck implements ILiveCheck {
@@ -118,16 +122,50 @@ public class LiveCheck implements ILiveCheck {
 			for (int sidx = 0; sidx < nextStates.size(); sidx++) {
 				final TLCState s1 = nextStates.next();
 				oos.checkAction(tool, s0, s1, checkActionResults, alen * sidx);
+//				LABELS.computeIfAbsent(s1.fingerPrint(), k -> new java.util.TreeSet<>(COMP)).add(s1);
 			}
 			nextStates.resetNext();
 			check.addNextState(tool, s0, fp0, nextStates, checkActionResults, oos.checkState(tool, s0));
 			
 			// Write the content of the current graph to a file in GraphViz
 			// format. Useful when debugging!
-//			check.getDiskGraph().writeDotViz(oos, new java.io.File(
-//					metadir + java.io.File.separator + "dgraph_" + i + "_" + System.currentTimeMillis() + ".dot"));
+//			LABELS.computeIfAbsent(fp0, k -> new java.util.TreeSet<>(COMP)).add(s0);
+//			check.getDiskGraph().writeDotViz(oos,
+//					new java.io.File(metadir + java.io.File.separator + "dgraph_" + i + "_" + System.currentTimeMillis()
+//							+ ".dot"),
+//					LABELS.entrySet().stream().collect(
+//							java.util.stream.Collectors.toMap(java.util.Map.Entry::getKey, entry -> entry.getValue()
+//									.stream().map(Object::toString).collect(java.util.stream.Collectors.joining()))));
 		}
 	}
+	
+//	// WARNING: Data-racy with multiple workers.
+//	private static final java.util.Map<Long, java.util.Set<TLCState>> LABELS = new java.util.HashMap<>();
+//	private static final java.util.Comparator<TLCState> COMP = new java.util.Comparator<TLCState>() {
+//		@Override
+//		public int compare(TLCState t1, TLCState t2) {
+//			// Do not compare based on fingerprints because a VIEW might be in place s.t.
+//			// different states hash to the same fingerprint.
+//			final java.util.Map<util.UniqueString, tlc2.value.IValue> m1 = t1.getVals();
+//			final java.util.Map<util.UniqueString, tlc2.value.IValue> m2 = t2.getVals();
+//			if (m1.size() != m2.size()) {
+//				return -1;
+//			}
+//			for (java.util.Map.Entry<util.UniqueString, tlc2.value.IValue> entry : m1.entrySet()) {
+//				final util.UniqueString key = entry.getKey();
+//				final tlc2.value.IValue v1 = entry.getValue();
+//
+//				// Check if the key exists in the other map
+//				if (!m2.containsKey(key)) {
+//					return -1;
+//				}
+//				if (!v1.equals(m2.get(key))) {
+//					return -1;
+//				}
+//			}
+//			return 0;
+//		}
+//	};
 
 	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#doLiveCheck()
@@ -188,6 +226,18 @@ public class LiveCheck implements ILiveCheck {
 	
 	@Override
 	public int finalCheck(ITool tool) throws InterruptedException, IOException {
+		// A temporal property is either a liveness property or a safety property. For
+		// instance, the property <>P is a liveness property, while [](P => []Q) is a
+		// safety property (the violation of a safety property is a finite prefix of a
+		// behavior). TLC checks liveness by searching the behavior graph for accepting
+		// cycles, which amounts to a search for strongly connected components. This is
+		// what happens in check0 below. In contrast, safety properties are verified
+		// during the insertion of new nodes into the (partial) behavior graph (see
+		// addNextState methods in this class).  There is no need run check0 if the
+		// user told us that the temporal property is a safety property.
+		if ("off".equals(TLCGlobals.lnCheck)) {
+			return EC.NO_ERROR;
+		}
 		// Do *not* re-create the nodePtrTable after the check which takes a
 		// while for larger disk graphs.
 		return check0(tool, true);
@@ -404,6 +454,13 @@ public class LiveCheck implements ILiveCheck {
 		}
 	}
 
+	@Override
+	public void flushWritesToDiskFiles() throws IOException {
+		for (ILiveChecker c : checker) {
+			c.getDiskGraph().flushWritesToDiskFiles();
+		}
+	}
+
 	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#reset()
 	 */
@@ -523,7 +580,8 @@ public class LiveCheck implements ILiveCheck {
 					} else {
 						cnt++;
 					}
-					writer.writeState(s0, successorState, checkActionResults, sidx * alen, alen, ptr1 == -1);
+					writer.writeState(s0, successorState, checkActionResults, sidx * alen, alen,
+							ptr1 == -1 ? IStateWriter.IsUnseen : IStateWriter.IsSeen);
 				}
 				nextStates.resetNext();
 				// In simulation mode (see Simulator), it's possible that this
@@ -565,7 +623,15 @@ public class LiveCheck implements ILiveCheck {
 		public TableauLiveChecker(OrderOfSolution oos, int soln, IBucketStatistics statistics, ILivenessStateWriter writer)
 				throws IOException {
 			super(oos, writer);
-			this.dgraph = new TableauDiskGraph(metadir, soln, statistics);
+			// Serialize the TableauDiskGraph to GraphViz format after each modification.
+			// By passing-Dtlc2.tool.liveness.LiveCheck.debug=true to TLC, it will serialize
+			// the behavior graph into a separate dot/GraphViz file after each change. This
+			// process is highly resource-intensive and should only be enabled during development.
+			if (Boolean.getBoolean(LiveCheck.class.getName() + ".debug")) {
+				this.dgraph = new DebugTableauDiskGraph(metadir, soln, statistics, oos);
+			} else {
+				this.dgraph = new TableauDiskGraph(metadir, soln, statistics);
+			}
 		}
 
 		/* (non-Javadoc)
@@ -621,6 +687,8 @@ public class LiveCheck implements ILiveCheck {
 				nextStates.resetNext();
 			}
 			
+			LongVec prefix = null;
+
 			// At this point only constant time operations are allowed =>
 			// Shortly lock the graph.
 			//
@@ -635,6 +703,9 @@ public class LiveCheck implements ILiveCheck {
 				// s0/fp0 done even though we release the oos lock, because no other
 				// worker will work on s0/fp0 ever again, which is guaranteed by safety-
 				// checking.
+				// setDone/isDone appears redundant to TLC's FPSet.  However, checking
+				// the fingerprint set (FPSet) would be racy because another BFS worker
+				// could have added the fingerprint successor (for loop below) concurrently.
 				final int loc0 = dgraph.setDone(fp0);
 				final int[] nodes = dgraph.getNodesByLoc(loc0);
 				if (nodes == null) {
@@ -656,13 +727,16 @@ public class LiveCheck implements ILiveCheck {
 					final GraphNode node0 = dgraph.getNode(fp0, tidx0);
 					final int s = node0.succSize();
 					node0.setCheckState(checkStateResults);
+					// Create the cross product of s0's successor states in the state graph (SG) and
+					// tnode0's immediate successors in the tableau graph (TG). Outer for loop are the
+					// successor states and the inner loop loops over the tableau nodes. 
 					for (int sidx = 0; sidx < succCnt; sidx++) {
 						final TLCState s1 = nextStates.next();
 						final long successor = s1.fingerPrint();
 						final boolean isDone = dgraph.isDone(successor);
 						for (int k = 0; k < tnode0.nextSize(); k++) {
 							final TBGraphNode tnode1 = tnode0.nextAt(k);
-							// Check if the successor is new
+							// Check if the successor is new, i.e, if the pointer ptr equals -1.
 							final long ptr1 = dgraph.getPtr(successor, tnode1.getIndex());
 							if (consistency.get((tnode1.getIndex() * succCnt) + sidx)
 									// We cannot infer from successor t being in the fingerprint graph (FG), that it is
@@ -676,7 +750,7 @@ public class LiveCheck implements ILiveCheck {
 									&& (ptr1 == -1 || !node0.transExists(successor, tnode1.getIndex()))) {
 								node0.addTransition(successor, tnode1.getIndex(), checkStateResults.length, alen,
 										checkActionResults, sidx * alen, allocationHint - cnt);
-								writer.writeState(s0, tnode0, s1, tnode1, checkActionResults, sidx * alen, alen, true);
+								writer.writeState(s0, tnode0, s1, tnode1, checkActionResults, sidx * alen, alen, IStateWriter.IsUnseen);
 								// Record that we have seen <successor,tnode1>. If fp1 is done, we have
 								// to compute the next states for <successor, tnode1>.
 								if (ptr1 == -1) {
@@ -705,56 +779,85 @@ public class LiveCheck implements ILiveCheck {
 				}
 
 				if (errorGraphNode != null) {
-					MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED);
-					MP.printError(EC.TLC_COUNTER_EXAMPLE);
+					// 1) Recreate the prefix (in fingerprint space) of the trace while oos is locked.
+					dgraph.createCache();
+					prefix = dgraph.getPath(errorGraphNode.stateFP, errorGraphNode.tindex);
+					dgraph.destroyCache();
 
-					// Lock mainChecker to prevent another TLC Worker from concurrently printing a
-					// (state-graph) safety violation.
-					synchronized (TLCGlobals.mainChecker) {
-						
-						dgraph.createCache();
-						final LongVec prefix = dgraph.getPath(errorGraphNode.stateFP, errorGraphNode.tindex);
-						dgraph.destroyCache();
+				}
+			}
+			if (prefix != null) {
+				// 2) Print the trace (in state space) while no longer holding the oos lock.
+				printErrorTrace(tool, prefix);
+			}
+		}
 
-						final int plen = prefix.size();
-						final List<TLCStateInfo> states = new ArrayList<TLCStateInfo>(plen);
+		private void printErrorTrace(final ITool tool, final LongVec prefix) {
+			// Lock mainChecker to prevent another TLC Worker from concurrently printing a
+			// (state-graph) safety violation.
+			synchronized (TLCGlobals.mainChecker) {
+				if (TLCGlobals.mainChecker.printedLivenessErrorStack) {
+					return;
+				}
+				TLCGlobals.mainChecker.printedLivenessErrorStack = true;
 
-						long fp = prefix.elementAt(plen - 1);
-						TLCStateInfo sinfo = tool.getState(fp);
-						if (sinfo == null) {
-							throw new EvalException(EC.TLC_FAILED_TO_RECOVER_INIT);
-						}
-						states.add(sinfo);
+				final int plen = prefix.size();
+				final List<TLCStateInfo> states = new ArrayList<TLCStateInfo>(plen);
 
-						// Drop finite stuttering from fingerprint path.
-						for (int i = plen - 2; i >= 0; i--) {
-							long curFP = prefix.elementAt(i);
-							if (curFP != fp) {
-								sinfo = tool.getState(curFP, sinfo);
-								states.add(sinfo);	
-								fp = curFP;
-							}
-						}
+				// Reconstruct the initial state.
+				long fp = prefix.elementAt(plen - 1);
+				TLCStateInfo sinfo = tool.getState(fp);
+				if (sinfo == null) {
+					throw new EvalException(EC.TLC_FAILED_TO_RECOVER_INIT);
+				}
+				states.add(sinfo);
 
-						for (int i = 0; i < states.size() - 1; i++) {
-							StatePrinter.printInvariantViolationStateTraceState(
-									tool.getLiveness().evalAlias(states.get(i), states.get(i + 1).state));
-						}
-						// Evaluate alias on the last state that completes the violation of the safety
-						// property.
-						final TLCStateInfo last = states.get(states.size() - 1);
-						StatePrinter.printInvariantViolationStateTraceState(
-								tool.getLiveness().evalAlias(last, last.state));
-						
-						// Stop subsequent state-space exploration.
-						TLCGlobals.mainChecker.stop();
-						TLCGlobals.mainChecker.setErrState(states.get(states.size() - 2).state, last.state, false,
-								EC.TLC_INVARIANT_VIOLATED_BEHAVIOR);
-						
-						errorGraphNode = null;
-						throw new InvariantViolatedException();
+				// Reconstruct the path of successor states while dropping
+				// *finite* stuttering.
+				for (int i = plen - 2; i >= 0; i--) {
+					long curFP = prefix.elementAt(i);
+					if (curFP != fp) {
+						sinfo = tool.getState(curFP, sinfo);
+						states.set(states.size() - 1,
+								tool.evalAlias(states.get(states.size() - 1), sinfo.state));
+						states.add(sinfo);	
+						fp = curFP;
 					}
 				}
+				// Evaluate alias on the last state that completes the violation of the safety
+				// property.
+				final TLCStateInfo last = states.get(states.size() - 1);
+				states.set(states.size() -1 , tool.evalAlias(last, last.state));
+
+				// Post-hoc property attribution: treat the safety-like
+				// violation as a lasso where the last state stutters forever.
+				final Set<String> violated = Liveness.findViolatedProperties(tool,
+						states.stream().map(s -> s.getOriginalState()).collect(Collectors.toList()), states.size() - 1);
+				MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, violated.toArray(String[]::new));
+				MP.printError(EC.TLC_COUNTER_EXAMPLE);
+
+				for (int i = 0; i < states.size(); i++) {
+					final TLCStateInfo printable = states.get(i);
+					StatePrinter.printInvariantViolationStateTraceState(printable,
+							StatePrinter.getPreviousState(printable, i == 0 ? null : states.get(i - 1)),
+							(int) printable.stateNumber);
+				}
+				
+				// Stop subsequent state-space exploration.
+				//TODO stop() ignores TLCGlobals.continuation!
+				TLCGlobals.mainChecker.stop();
+				if (states.size() == 1) {
+					TLCGlobals.mainChecker.setErrState(last.state, null, false,
+							EC.TLC_INVARIANT_VIOLATED_BEHAVIOR);
+				} else {
+					TLCGlobals.mainChecker.setErrState(states.get(states.size() - 2).state, last.state, false,
+							EC.TLC_INVARIANT_VIOLATED_BEHAVIOR);
+				}
+				
+				tool.checkPostConditionWithCounterExample(new CounterExample(states));
+				
+				errorGraphNode = null;
+				throw new InvariantViolatedException();
 			}
 		}
 
@@ -795,12 +898,14 @@ public class LiveCheck implements ILiveCheck {
 				final int tidx1 = tnode1.getIndex();
 				final long ptr1 = dgraph.getPtr(fp, tidx1);
 				if (tnode1.isConsistent(s, tool)) {
-					if (tnode1.isAccepting() && this.errorGraphNode == null) {
+					if (tnode1.isAccepting() && this.errorGraphNode == null && oos.hasEmptyPEM()) {
 						// MAK 01/2022:
 						//
 						// If tnode1 is a sink in the tableau graph, i.e., it is accepting and state s
 						// (from the state-graph) is consistent with this tnode1, we know that s is the
-						// final state of a counter-example of a safety property.
+						// final state of a counter-example of a safety property.  This optimization
+						// applies only when hasEmptyPEM() is true (the negated property has no PEM
+						// conditions); otherwise a liveness check is required and we must not short-circuit.
 						//
 						// What then has to happen is to reconstruct the path in the behavior graph
 						// (TableauGraph) from some initial node to the GraphNode node (with
@@ -850,7 +955,7 @@ public class LiveCheck implements ILiveCheck {
 							final int total = actions.length * nextCnt * tnode.nextSize();
 							if (tnode1.isConsistent(s1, tool) && (ptr1 == -1 || !node.transExists(fp1, tidx1))) {
 								node.addTransition(fp1, tidx1, slen, alen, checkActionRes, 0, (total - cnt));
-								writer.writeState(s, tnode, s1, tnode1, checkActionRes, 0, alen, false, Visualization.DOTTED);
+								writer.writeState(s, tnode, s1, tnode1, checkActionRes, 0, alen, IStateWriter.IsSeen, Visualization.DOTTED);
 								// Record that we have seen <fp1, tnode1>. If
 								// fp1 is done, we have to compute the next
 								// states for <fp1, tnode1>.

@@ -1,5 +1,5 @@
 ------------------------------ MODULE FairSeq ------------------------------
-EXTENDS Integers
+EXTENDS Integers, TLC
 (***************************************************************************
 PlusCal options (version 1.5)
 --algorithm FairSeq {
@@ -10,10 +10,10 @@ PlusCal options (version 1.5)
     }
 }
  ***************************************************************************)
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-07e0e68497291a78b07d8fb9d5597180
-VARIABLES x, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "bdda0c6a" /\ chksum(tla) = "afe7b75d")
+VARIABLES pc, x
 
-vars == << x, pc >>
+vars == << pc, x >>
 
 Init == (* Global variables *)
         /\ x = 0
@@ -37,7 +37,17 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-8d9de25f8162fd0489585bc374dff964
+\* END TRANSLATION
+
+AtFive == x = 5
+
+FinishLoop == x = 9 /\ x' = 10
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["AtFive"] = 1
+       /\ p["FinishLoop"] = 1
+
 =============================================================================
 \* Modification History
 \* Last modified Sun Mar 20 10:13:11 PDT 2011 by lamport

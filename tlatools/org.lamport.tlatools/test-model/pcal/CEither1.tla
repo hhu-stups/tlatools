@@ -11,10 +11,10 @@ EXTENDS Naturals, Sequences, TLC
      
 *)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-af9f3b0389ad56ee237e79295b3205ff
-VARIABLES x, y, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "f7b78f6e" /\ chksum(tla) = "7186648")
+VARIABLES pc, x, y
 
-vars == << x, y, pc >>
+vars == << pc, x, y >>
 
 Init == (* Global variables *)
         /\ x = 0
@@ -55,6 +55,6 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-91542970fa29f8acc63f0f9ca8f27be3
+\* END TRANSLATION
 
 =============================================================================

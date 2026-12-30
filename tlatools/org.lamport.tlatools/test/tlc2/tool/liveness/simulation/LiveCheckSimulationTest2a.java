@@ -51,10 +51,8 @@ public class LiveCheckSimulationTest2a extends ModelCheckerTestCase {
 	}
 
 	public LiveCheckSimulationTest2a() {
-		super("Test2a", "/", new String[] {"-simulate", "-depth", "10"}, ExitStatus.VIOLATION_LIVENESS);
-		
+		super("Test2a", "/", new String[] {"-simulate", "num=100", "-depth", "10"}, ExitStatus.VIOLATION_LIVENESS);
 		// Stop after 100 traces due to lack of general timeout regardless of outcome
-		TLC.setTraceNum(100);
 	}
 	
 	@Test
@@ -66,6 +64,7 @@ public class LiveCheckSimulationTest2a extends ModelCheckerTestCase {
 		
 		// Assert it has found the temporal violation and also a counter example
 		assertTrue(recorder.recorded(EC.TLC_TEMPORAL_PROPERTY_VIOLATED));
+		assertTrue(recorder.recordedWithStringValue(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "Prop1"));
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
 		// Assert the error trace

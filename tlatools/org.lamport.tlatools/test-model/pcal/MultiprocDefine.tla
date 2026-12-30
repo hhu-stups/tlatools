@@ -15,9 +15,9 @@ EXTENDS Naturals, Sequences, TLC
   end algorithm
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-255a10565612be8265861699149ea328
+\* BEGIN TRANSLATION (chksum(pcal) = "234d55b0" /\ chksum(tla) = "45423927")
 CONSTANT defaultInitValue
-VARIABLES n, pc
+VARIABLES pc, n
 
 (* define statement *)
 nplus1 == n + 1
@@ -25,7 +25,7 @@ nplus2 == nplus1 + 1
 
 VARIABLE i
 
-vars == << n, pc, i >>
+vars == << pc, n, i >>
 
 ProcSet == ({1, 2, 3})
 
@@ -55,5 +55,5 @@ Spec == Init /\ [][Next]_vars
 
 Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-0c8f6e25783592e29e1972ef47f12501
+\* END TRANSLATION
 =============================================================================

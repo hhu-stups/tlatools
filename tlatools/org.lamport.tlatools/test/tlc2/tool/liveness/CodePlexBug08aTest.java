@@ -26,6 +26,7 @@
 
 package tlc2.tool.liveness;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -34,8 +35,11 @@ import java.util.List;
 
 import org.junit.Test;
 
+import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.EC.ExitStatus;
+import tlc2.value.IValue;
+import tlc2.value.impl.IntValue;
 
 /**
  * see http://tlaplus.codeplex.com/workitem/8
@@ -55,6 +59,7 @@ public class CodePlexBug08aTest extends ModelCheckerTestCase {
 		
 		// Assert it has found the temporal violation and also a counter example
 		assertTrue(recorder.recorded(EC.TLC_TEMPORAL_PROPERTY_VIOLATED));
+		assertTrue(recorder.recordedWithStringValue(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "prop_14273156623745000"));
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
 		assertNodeAndPtrSizes(816L, 352L);
@@ -62,19 +67,38 @@ public class CodePlexBug08aTest extends ModelCheckerTestCase {
 		// Assert the error trace
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));
 		final List<String> expectedTrace = new ArrayList<String>(4);
+		final List<String> expectedActions = new ArrayList<>();
+		expectedActions.add("<Init line 15, col 9 to line 15, col 35 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = FALSE\n/\\ x = 1");
+		expectedActions.add("<B line 11, col 6 to line 13, col 18 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = TRUE\n/\\ x = 2");
+		expectedActions.add("<A line 6, col 6 to line 9, col 19 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = FALSE\n/\\ x = 2");
+		expectedActions.add("<B line 11, col 6 to line 13, col 18 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = TRUE\n/\\ x = 3");
+		expectedActions.add("<A line 6, col 6 to line 9, col 19 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = FALSE\n/\\ x = 3");
+		expectedActions.add("<B line 11, col 6 to line 13, col 18 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = TRUE\n/\\ x = 4");
+		expectedActions.add("<A line 6, col 6 to line 9, col 19 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = FALSE\n/\\ x = 4");
+		expectedActions.add("<B line 11, col 6 to line 13, col 18 of module CodeplexBug8>");
 		expectedTrace.add("/\\ b = TRUE\n/\\ x = 5");
-		assertTraceWith(recorder.getRecords(EC.TLC_STATE_PRINT2), expectedTrace);
+		assertTraceWith(recorder.getRecords(EC.TLC_STATE_PRINT2), expectedTrace, expectedActions);
 		
 		// Assert the error trace contains a stuttering step at position 5
 		assertStuttering(9);
 
-	assertZeroUncovered();
+		assertZeroUncovered();
+		
+		// Assert POSTCONDITION.
+		assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));
+		assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));
+
+		// Check that POSTCONDITION wrote the number of generated states to a TLCSet
+		// register.
+		final List<IValue> allValue = TLCGlobals.mainChecker.getAllValue(42);
+		assertTrue(!allValue.isEmpty());
+		assertEquals(IntValue.gen(18), allValue.get(0));
 	}
 }

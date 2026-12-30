@@ -31,11 +31,14 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import tla2sany.semantic.ASTConstants;
+import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.SemanticNode;
 import tlc2.TLCGlobals;
 import tlc2.debug.IDebugTarget;
+import tlc2.debug.IDebugTarget.AbortEvalException;
 import tlc2.debug.IDebugTarget.ResetEvalException;
+import tlc2.debug.TLCDebugger;
 import tlc2.tool.Action;
 import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
@@ -49,15 +52,13 @@ import tlc2.tool.TLCStateFun;
 import tlc2.tool.TLCStateMutExt;
 import tlc2.tool.coverage.CostModel;
 import tlc2.util.Context;
-import tlc2.util.SetOfStates;
 import tlc2.value.IValue;
 import tlc2.value.impl.Value;
 import util.Assert.TLCRuntimeException;
-import util.FilenameToStream;
 
 @SuppressWarnings("serial")
 public class DebugTool extends Tool {
-
+	
 	private static final Set<Integer> KINDS = new HashSet<>(
 			Arrays.asList(ASTConstants.NumeralKind, ASTConstants.DecimalKind, ASTConstants.StringKind));
 	
@@ -69,7 +70,7 @@ public class DebugTool extends Tool {
 	 * inferring what calls correspond to liveness expressions, the liveness-related
 	 * code gets this FastTool.
 	 */
-	private final FastTool fastTool;
+	private final Tool fastTool;
 
 	private EvalMode mode = EvalMode.Const;
 	
@@ -86,29 +87,50 @@ public class DebugTool extends Tool {
 	public enum EvalMode {
 		Const, State, Action, Debugger;
 	}
-	
-	public DebugTool(String mainFile, String configFile, FilenameToStream resolver, IDebugTarget target) {
-		this(mainFile, configFile, resolver, Mode.MC_DEBUG, target);
-	}
-	
-	public DebugTool(String mainFile, String configFile, FilenameToStream resolver, Mode mode, IDebugTarget target) {
-		super(mainFile, configFile, resolver, mode);
-		
-		// This and FastTool share state.  Do not evaluate things concurrently.
-		this.fastTool = new FastTool(this);
-		// Evaluation related to fingerprinting should not/cannot use DebugTool. There
-		// is nothing that a user could debug except, perhaps, for EvaluationExceptions.
-		TLCStateMutExt.setTool(this.fastTool);
-		
+
+	public DebugTool(Tool tool, TLCDebugger target) {
+		super(tool);
+		this.fastTool = tool;
 		this.target = target.setTool(this);
 	}
-
+	
 	// 88888888888888888888888888888888888888888888888888888888888888888888888888 //
 
 	@Override
+	public boolean isValidAssumption(final ExprNode assumption) {
+	    final boolean isValid = isValid(assumption);
+	    if (!isValid) {
+	    	try {
+	    		target.markAssumptionViolatedFrame(this, assumption, Context.Empty);
+			} catch (ResetEvalException ree) {
+				target.popFrame(this, assumption, Context.Empty);
+				return isValidAssumption(assumption);
+			}
+	    }
+	    return isValid;
+	}
+
+	@Override
 	public boolean isValid(Action act, TLCState state) {
+		if (act.isInternal()) {
+			mode = EvalMode.Debugger;
+			try {
+				return this.isValid(act, state, TLCState.Empty);
+			} finally {
+				mode = EvalMode.State;
+			}
+		}
 		mode = EvalMode.State;
-		return this.isValid(act, state, TLCState.Empty);
+		try {
+			return this.isValid(act, state, TLCState.Empty);
+		} catch (ResetEvalException ree) {
+			return this.isValid(act, state);
+		}
+	}
+	
+	public boolean isValid(ExprNode expr, Context ctxt) {
+		mode = EvalMode.Const;
+		return super.isValid(expr, ctxt);
 	}
 
 	@Override
@@ -357,6 +379,39 @@ public class DebugTool extends Tool {
 	}
 
 	@Override
+	public final void getInitStates(IStateFunctor functor) {
+		if (mode == EvalMode.Debugger) {
+			fastTool.getInitStates(functor);
+			return;
+		}
+		try {
+			target.pushInitStatesFrame(this, functor);
+			super.getInitStates(functor);
+		} finally {
+			target.popInitStatesFrame(this, functor);
+		}
+	}
+
+	@Override
+	public final boolean getNextStates(final INextStateFunctor functor, final TLCState state) {
+		if (mode == EvalMode.Debugger) {
+			for (int i = 0; i < actions.length; i++) {
+				fastTool.getNextStates(functor, state, actions[i]);
+			}
+			return false;
+		}
+		try {
+			target.pushNextStatesFrame(this, functor, state);
+			for (int i = 0; i < actions.length; i++) {
+				this.getNextStates(functor, state, actions[i]);
+			}
+		} finally {
+			target.popNextStatesFrame(this, functor, state);
+		}
+		return false;
+	}
+
+	@Override
 	protected final TLCState getNextStates(final Action action, final SemanticNode expr, final ActionItemList acts,
 			final Context c, final TLCState s0, final TLCState s1, final INextStateFunctor nss, final CostModel cm) {
 		if (mode == EvalMode.Debugger) {
@@ -434,7 +489,23 @@ public class DebugTool extends Tool {
 			throw e;
 		}		
 	}
-	
+
+    @Override
+	protected TLCState processUnsatisfied(final TLCState state, final SemanticNode pred, final Context c, final IStateFunctor states, final CostModel cm) {
+    	target.pushUnsatisfiedFrame(this, pred, c, state);
+    	target.popFrame(this, pred, c, state);
+		return states.addUnsatisfiedState(state, pred, c);
+    }
+
+    @Override
+	protected TLCState processUnsatisfied(final TLCState curState, final Action action, final TLCState succState,
+			final SemanticNode pred, final Context c, final INextStateFunctor nss, final CostModel cm) {
+    	succState.setAction(action).setPredecessor(curState);
+    	target.pushUnsatisfiedFrame(this, pred, c, curState, action, succState);
+    	target.popFrame(this, pred, c, curState, succState);
+		return nss.addUnsatisfiedState(curState, action, succState, pred, c);
+	}
+
     @Override
 	protected void getInitStates(SemanticNode init, ActionItemList acts, Context c, TLCState ps, IStateFunctor states,
 			CostModel cm) {
@@ -477,34 +548,25 @@ public class DebugTool extends Tool {
 	}
 
 	@Override
-	public boolean getNextStates(final INextStateFunctor functor, final TLCState state) {
+	public boolean getNextStates(final INextStateFunctor functor, final TLCState state, final Action action) {
 		if (mode == EvalMode.Debugger) {
-			fastTool.getNextStates(functor, state);
+			fastTool.getNextStates(functor, state, action);
 		}
 		mode = EvalMode.Action;
 		try {
-			if (functor instanceof WrapperNextStateFunctor) {
-				return super.getNextStates(functor, state);
-			} else {
-				for (int i = 0; i < actions.length; i++) {
-					final Action action = actions[i];
-					final WrapperNextStateFunctor wf = new WrapperNextStateFunctor(functor, target);
-					if (action.isDeclared()) {
-						// Breakpoints for the INextStateFunctor frames are in-line breakpoints on
-						// the action declaration. If an action is undeclared, it is impossible to set
-						// the breakpoint.
-						try {
-							target.pushFrame(this, action.getOpDef(), action.con, state, action, wf);
-							this.getNextStates(wf, state, action);
-						} finally {
-							target.popFrame(this, action.getOpDef(), action.con, state, action, wf);
-						}
-					} else {
-						this.getNextStates(wf, state, action);
-					}
-				}
-				return false;
-			}
+			return super.getNextStates(functor, state, action);
+		} catch (final ResetEvalException ree) {
+			// This catch block is the safeguard that a ResetEvalException is never
+			// populated up the call stack beyond this top-most call to getNextState(..);
+			// Callers of getNextState(..) such as SimulationWorker or Worker do not handle
+			// ResetEvalException.  Reversing from a TLCSuccessorStackFrame lands here
+			// because a TSSF's SemanticNode isn't the target of any expression of TLC's
+			// call graph; the TSSF is mapped to the declaration & definition in the
+			// semantic graph.
+			assert ree.isTarget(action.getOpDef());
+			return getNextStates(functor, state, action);
+		} catch (AbortEvalException e) {
+			return false;
 		} finally {
 			// In getNextState above, the predecessor state is set eagerly for
 			// TLCStateStackFrame#getTrace to function correctly in all cases. Here, we null
@@ -537,28 +599,6 @@ public class DebugTool extends Tool {
 		}
 	}
 
-	private static class WrapperNextStateFunctor extends WrapperStateFunctor implements INextStateFunctor {
-
-		WrapperNextStateFunctor(INextStateFunctor functor, IDebugTarget target) {
-			super(functor, target);
-		}
-
-		@Override
-		public Object addElement(TLCState predecessor, Action a, TLCState state) {
-			try {
-				target.pushFrame(predecessor, a, state);
-				return((INextStateFunctor) functor).addElement(predecessor, a, state);
-			} finally {
-				target.popFrame(predecessor, state);
-			}
-		}
-
-		@Override
-		public SetOfStates getStates() {
-			return ((INextStateFunctor) functor).getStates();
-		}
-	}
-
 	@Override
 	public final <T> T eval(final Supplier<T> supplier) {
 		// Evaluate supplier in the context of the debugger. In other words, the
@@ -566,10 +606,17 @@ public class DebugTool extends Tool {
 		// LazyValue#eval should not be intercepted when the debugger triggers toString
 		// or eval.
 		final EvalMode old = setDebugger();
+		// Temporarily disable the debugger when evaluating expressions triggered by the
+		// debugger. For instance, expanding the current State or Trace in the
+		// Debugger's variable view when the debugger backend is paused at a breakpoint
+		// set within a TLC view will trigger the state's fingerprint calculation,
+		// which, in turn, evaluates the view.
+		final ITool oldTool = TLCStateMutExt.resetTool(fastTool);
 		try {
 			return supplier.get();
 		} finally {
 			mode = old;
+			TLCStateMutExt.resetTool(oldTool);
 		}
 	}
 	
@@ -580,7 +627,12 @@ public class DebugTool extends Tool {
 	}
 
 	@Override
-	public ITool getLiveness() {
+	public boolean isDebugger() {
+		return true;
+	}
+
+	@Override
+	public ITool noDebug() {
 		return this.fastTool;
 	}
 }

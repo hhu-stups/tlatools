@@ -21,6 +21,7 @@ import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -147,7 +148,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
    * Generator.
    */
   public OpApplNode(SymbolNode op, ExprOrOpArgNode[] oprands, TreeNode stn,
-                    ModuleNode mn) throws AbortException {
+                    ModuleNode mn, Errors errors) throws AbortException {
     super(OpApplKind, stn);
     this.operator = op;
     this.operands = oprands;
@@ -159,7 +160,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
     // Call the match method for the operator in this op application,
     // with this OpApplNode as argument
-    op.match( this, mn );
+    op.match( this, mn, errors );
   }
 
   /* constructor 3
@@ -233,6 +234,10 @@ public class OpApplNode extends ExprNode implements ExploreNode {
    *  points to the OpDefOrDeclNode for \cup.
    */
   public final SymbolNode getOperator() { return this.operator; }
+
+  public void resetOperator(final OpDefNode odn) {
+	this.operator = odn;
+  }
 
   /**
    * Changes the operator field of this OpApplNode; used only to
@@ -438,7 +443,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 // }
 
   @Override
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
     if (this.levelChecked >= itr) return this.levelCorrect;
     this.levelChecked = itr ;
 
@@ -453,7 +458,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         * Below, this.operands[i] is dereferenced without first checking   *
         * it for null, so I presume it can't be null.                      *
         *******************************************************************/
-          !this.operands[i].levelCheck(itr)) {
+          !this.operands[i].levelCheck(itr, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -464,7 +469,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         * several places below where this.ranges[i] is dereferenced        *
         * without first checking if it's null.                             *
         *******************************************************************/
-          !this.ranges[i].levelCheck(itr)) {
+          !this.ranges[i].levelCheck(itr, errors)) {
 
         this.levelCorrect = false;
       }
@@ -505,7 +510,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
       *    VariableLevel seems to have no practical effect.                *
       *********************************************************************/
       AnyDefNode opDef = (AnyDefNode)this.operator;
-      boolean opDefLevelCheck = opDef.levelCheck(itr) ;
+      boolean opDefLevelCheck = opDef.levelCheck(itr, errors) ;
         /*******************************************************************
         * Need to call levelCheck before obtaining its level params.       *
         *******************************************************************/
@@ -516,12 +521,15 @@ public class OpApplNode extends ExprNode implements ExploreNode {
           *****************************************************************/
         if (opd != null) {
           if (opd.getLevel() > opDef.getMaxLevel(i)) {
-            if (opDefLevelCheck && opd.levelCheck(itr)) {
-              errors.addError(
+            if (opDefLevelCheck && opd.levelCheck(itr, errors)) {
+              errors.addMessage(
+                 ErrorCode.OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED,
                  this.stn.getLocation(),
-                 "Level error in applying operator " + opDef.getName() +
-                    ":\nThe level of argument " + (i+1) + " exceeds the" +
-                    " maximum level allowed by the operator.");
+                 "Level error in applying operator %s:\n"
+                     + "The level of argument %s exceeds the maximum level allowed by the "
+                     + "operator.",
+                 opDef.getName(),
+                 (i+1));
             }
             this.levelCorrect = false;
           }
@@ -533,7 +541,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
               ((OpArgNode)opd).getOp() instanceof AnyDefNode) {
             AnyDefNode opdDef = (AnyDefNode)((OpArgNode)opd).getOp();
             @SuppressWarnings("unused")  // See below comment block
-            boolean opdDefLevelCheck = opdDef.levelCheck(itr) ;
+            boolean opdDefLevelCheck = opdDef.levelCheck(itr, errors) ;
               /*************************************************************
               * Need to call opdDef.levelCheck before using its level      *
               * parameters.                                                *
@@ -541,14 +549,18 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             int alen = opdDef.getArity();
             for (int j = 0; j < alen; j++) {
               if (opdDef.getMaxLevel(j) < opDef.getMinMaxLevel(i, j)) {
-                if (opDefLevelCheck && opd.levelCheck(itr)) {
-                  errors.addError(this.stn.getLocation(),
-                                  "Level error in applying operator "
-                                        + opDef.getName() + ":\n" +
-                                  "The permitted level of argument "
-                                   + (j+1) + " of the operator argument " +
-                                  (i+1) + " \nmust be at least " +
-                                  opDef.getMinMaxLevel(i, j) + ".");
+                if (opDefLevelCheck && opd.levelCheck(itr, errors)) {
+                  errors.addMessage(
+                    ErrorCode.HIGHER_ORDER_OPERATOR_PARAMETER_LEVEL_CONSTRAINT_NOT_MET,
+                    this.stn.getLocation(),
+                    "Level error in applying operator %s:\n"
+                        + "The permitted level of argument %s of the operator argument %s \n"
+                        + "must be at least %s.",
+                    opDef.getName(),
+                    (j+1),
+                    (i+1),
+                    opDef.getMinMaxLevel(i, j)
+                  );
                 }
                 this.levelCorrect = false;
               }
@@ -557,13 +569,16 @@ public class OpApplNode extends ExprNode implements ExploreNode {
               for (int k = 0; k < alen; k++) {
                 if (opDef.getOpLevelCond(i, j, k) &&
                     this.operands[j].getLevel() > opdDef.getMaxLevel(k)) {
-                  if (opd.levelCheck(itr) &&
-                      this.operands[j].levelCheck(itr)) {
-                    errors.addError(
+                  if (opd.levelCheck(itr, errors) &&
+                      this.operands[j].levelCheck(itr, errors)) {
+                    errors.addMessage(
+                       ErrorCode.HIGHER_ORDER_OPERATOR_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED,
                        this.stn.getLocation(),
-                       "Level error in applying operator " + opDef.getName() +
-                         ":\nThe level of argument " + (j+1) + " exceeds the" +
-                         " maximum level allowed by the operator.");
+                       "Level error in applying operator %s:\n"
+                           + "The level of argument %s exceeds the maximum level allowed by "
+                           + "the operator.",
+                       opDef.getName(),
+                       (j+1));
                   }
                   this.levelCorrect = false;
                 }
@@ -576,15 +591,17 @@ public class OpApplNode extends ExprNode implements ExploreNode {
       for (int i = 0; i < this.ranges.length; i++) {
         ExprNode range = this.ranges[i];
         if (range != null) {
-          boolean rangeLevelCheck = range.levelCheck(itr) ;
+          boolean rangeLevelCheck = range.levelCheck(itr, errors) ;
           if (range.getLevel() > ActionLevel) {
             if (rangeLevelCheck) {
-              errors.addError(
+              errors.addMessage(
+                ErrorCode.QUANTIFICATION_WITH_TEMPORAL_LEVEL_BOUND,
                 this.stn.getLocation(),
-                "Level error in applying operator " + opDef.getName() +
-                  ":\nThe level of the range for the bounded variable " +
-                  boundedBoundSymbols[i][0] + " \nexceeds the maximum " +
-                  "level allowed by the operator.");
+                "Level error in applying operator %s:\n"
+                    + "The level of the range for the bounded variable %s \n"
+                    + "exceeds the maximum level allowed by the operator.",
+                opDef.getName(),
+                boundedBoundSymbols[i][0]);
             }
             this.levelCorrect = false;
           }
@@ -728,7 +745,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             opdi instanceof OpArgNode &&
             ((OpArgNode)opdi).getOp() instanceof AnyDefNode) {
           AnyDefNode argDef = (AnyDefNode)((OpArgNode)opdi).getOp();
-          argDef.levelCheck(itr) ;
+          argDef.levelCheck(itr, errors) ;
             /***************************************************************
             * Need to invoke levelCheck before invoking getMaxLevel.       *
             ***************************************************************/
@@ -777,7 +794,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             arg instanceof OpArgNode &&
             ((OpArgNode)arg).getOp() instanceof AnyDefNode) {
           AnyDefNode argDef = (AnyDefNode)((OpArgNode)arg).getOp();
-          argDef.levelCheck(itr) ;
+          argDef.levelCheck(itr, errors) ;
             /***************************************************************
             * Need to invoke levelCheck before invoking getMaxLevel.       *
             ***************************************************************/
@@ -828,7 +845,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         ArgLevelParam alp = iter.next();
         ExprOrOpArgNode arg = this.getArg(alp.op);
         if (arg != null) {
-          arg.levelCheck(itr) ;
+          arg.levelCheck(itr, errors) ;
             /***************************************************************
             * Have to invoke levelCheck before invoking getLevel.          *
             ***************************************************************/
@@ -877,7 +894,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             this.argLevelParams.add(alp);
           }
           else {
-            arg.levelCheck(itr) ;
+            arg.levelCheck(itr, errors) ;
               /*************************************************************
               * Need to invoke levelCheck before invoking getLevelParams.  *
               *************************************************************/
@@ -923,13 +940,13 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     } // if (this.operator instanceof OpDefNode)
     else {
       // Application of a declared operator
-      this.operator.levelCheck(itr) ;
+      this.operator.levelCheck(itr, errors) ;
         /*******************************************************************
         * Need to invoke levelCheck before invoking getLevel.              *
         *******************************************************************/
       this.level = this.operator.getLevel();
       for (int i = 0; i < this.operands.length; i++) {
-        this.operands[i].levelCheck(itr) ;
+        this.operands[i].levelCheck(itr, errors) ;
         this.level = Math.max(this.level, this.operands[i].getLevel());
       } // for
 
@@ -1027,9 +1044,11 @@ public class OpApplNode extends ExprNode implements ExploreNode {
           && (arg.getKind() == OpApplKind)) {
         if (!((OpApplNode) arg).operator.getName().toString().equals(
                                                            "$SquareAct")) {
-          errors.addError(
+          errors.addMessage(
+            ErrorCode.ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING,
             stn.getLocation(),
             "[] followed by action not of form [A]_v.");
+          this.levelCorrect = false;
         }
       }
     };
@@ -1043,9 +1062,11 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             && (arg.getKind() == OpApplKind)) {
           if (!((OpApplNode) arg).operator.getName().toString().equals(
                                                              "$AngleAct")) {
-            errors.addError(
+            errors.addMessage(
+              ErrorCode.EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING,
               stn.getLocation(),
               "<> followed by action not of form <<A>>_v.");
+            this.levelCorrect = false;
           }
         }
       };
@@ -1056,10 +1077,12 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     if (opName.equals("~>") || opName.equals("-+->")) {
       if (   (this.getArgs()[0].getLevel() == ActionLevel)
           || (this.getArgs()[1].getLevel() == ActionLevel)) {
-          errors.addError(
+          errors.addMessage(
+             ErrorCode.BINARY_TEMPORAL_OPERATOR_WITH_ACTION_LEVEL_PARAMETER,
              stn.getLocation(),
              "Action used where only temporal formula or " +
              "state predicate allowed.");
+          this.levelCorrect = false;
       }
     };
 
@@ -1087,9 +1110,12 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     		if (pop.equals("$DisjList")) {
     			pop = "Disjunction list" ;
     		}
-    		errors.addError(
-    	             stn.getLocation(),
-    	             pop + " has both temporal formula and action as arguments.");
+    		errors.addMessage(
+    			ErrorCode.LOGICAL_OPERATOR_WITH_MIXED_ACTION_TEMPORAL_PARAMETERS,
+    			stn.getLocation(),
+    			"%s has both temporal formula and action as arguments.",
+    			pop);
+    		this.levelCorrect = false;
     	}
     }
 
@@ -1101,9 +1127,11 @@ public class OpApplNode extends ExprNode implements ExploreNode {
             || opName.equals("$BoundedForall"))) {
       for (int i = 0; i < this.ranges.length; i++) {
           if (this.ranges[i].getLevel() == ActionLevel) {
-              errors.addError(
+              errors.addMessage(
+                 ErrorCode.QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND,
                  this.ranges[i].stn.getLocation(),
                  "Action-level bound of quantified temporal formula.");
+              this.levelCorrect = false;
             }
           }
 
@@ -1203,7 +1231,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   }
 
   // Used in implementation of toString() below
-  private String toStringBody(int depth) {
+  private String toStringBody(int depth, Errors errors) {
     if (depth <= 1) return "";
 
     String ret;
@@ -1218,7 +1246,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     if (unboundedBoundSymbols!=null && unboundedBoundSymbols.length > 0) {
       ret += "\nUnbounded bound symbols:  ";
       for (int i = 0; i < unboundedBoundSymbols.length; i++) {
-        ret += Strings.indent(2,unboundedBoundSymbols[i].toString(depth-1));
+        ret += Strings.indent(2,unboundedBoundSymbols[i].toString(depth-1, errors));
       }
     }
 
@@ -1228,7 +1256,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         if (boundedBoundSymbols[i] != null && boundedBoundSymbols[i].length > 0) {
           for (int j = 0; j < boundedBoundSymbols[i].length; j++) {
             ret += Strings.indent(2, "\n[" + i + "," + j + "]" +
-                      Strings.indent(2,boundedBoundSymbols[i][j].toString(depth-1)));
+                      Strings.indent(2,boundedBoundSymbols[i][j].toString(depth-1, errors)));
           }
         }
       }
@@ -1238,7 +1266,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
       ret += "\nRanges: ";
       for (int i = 0; i < ranges.length; i++)
         ret += Strings.indent(2,(ranges[i] != null ?
-                                     ranges[i].toString(depth-1) : "null" ));
+                                     ranges[i].toString(depth-1, errors) : "null" ));
     }
 
     if (tupleOrs != null && tupleOrs.length > 0 /* && tupleOrs[0] */) {
@@ -1253,7 +1281,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         ret += "\nOperands: " + operands.length;
         for (int i = 0; i < operands.length; i++) {
           ret += Strings.indent(2,
-                    (operands[i] == null ? "\nnull" : operands[i].toString(depth-1)));
+                    (operands[i] == null ? "\nnull" : operands[i].toString(depth-1, errors)));
         }
       }
     }
@@ -1268,16 +1296,16 @@ public class OpApplNode extends ExprNode implements ExploreNode {
    * parameter is a bound on the depth of the portion of the tree that is displayed.
    */
   @Override
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String sEO = "" ;
     if (this.subExpressionOf != null) {
      sEO = Strings.indent(2,
               "\nsubExpressionOf: " +
-              Strings.indent(2, this.subExpressionOf.toString(1))) ;} ;
-    return "\n*OpApplNode: " + operator.getName() + "  " + super.toString(depth+1)
+              Strings.indent(2, this.subExpressionOf.toString(1, errors))) ;} ;
+    return "\n*OpApplNode: " + operator.getName() + "  " + super.toString(depth+1, errors)
            + "  errors: " + (errors != null ? "non-null" : "null")
-           + toStringBody(depth) + sEO ;
+           + toStringBody(depth, errors) + sEO ;
   }
 
     @Override
@@ -1312,7 +1340,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 	}
   
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("OpApplNode");
 
     // TL 2014 - A fix for detecting null representing OTHER inside a case (please refrain from using null as a semantical object),
@@ -1335,7 +1363,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
     // operator
     Element op = doc.createElement("operator");
-    op.appendChild(operator.export(doc,context));
+    op.appendChild(operator.export(doc,context, filter));
     e.appendChild(op);
 
     // operands
@@ -1343,10 +1371,11 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     for (int i=0; i< operands.length; i++) {
       // dealing with the $Case OTHER null bug
       if (i == 0 && operands[0] == null && context.hasFlag(SymbolContext.OTHER_BUG)) {
-        ope.appendChild(appendText(doc,"StringNode","$Other"));
+        Element otherValue = appendText(doc, "StringValue", "$Other");
+        ope.appendChild(appendElement(doc, "StringNode", otherValue));
       }
       else {
-        ope.appendChild(operands[i].export(doc,context));
+        ope.appendChild(operands[i].export(doc,context, filter));
       }
     }
     e.appendChild(ope);
@@ -1357,7 +1386,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
       if (unboundedBoundSymbols != null) {
         for (int i=0; i< unboundedBoundSymbols.length; i++) {
           Element bvar = doc.createElement("unbound");
-          bvar.appendChild(unboundedBoundSymbols[i].export(doc,context));
+          bvar.appendChild(unboundedBoundSymbols[i].export(doc,context, filter));
           if (tupleOrs != null && tupleOrs[i]) bvar.appendChild(doc.createElement("tuple"));
           bvars.appendChild(bvar);
         }
@@ -1367,9 +1396,9 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         for (int i=0; i< boundedBoundSymbols.length; i++) {
           Element bvar = doc.createElement("bound");
           for (int j=0; j<boundedBoundSymbols[i].length; j++)
-            bvar.appendChild(boundedBoundSymbols[i][j].export(doc,context));
+            bvar.appendChild(boundedBoundSymbols[i][j].export(doc,context, filter));
           if (tupleOrs != null && tupleOrs[i]) bvar.appendChild(doc.createElement("tuple"));
-          bvar.appendChild(ranges[i].export(doc,context));
+          bvar.appendChild(ranges[i].export(doc,context, filter));
           bvars.appendChild(bvar);
         }
       }

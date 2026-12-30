@@ -27,6 +27,7 @@ package tlc2.value.impl;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.HashSet;
@@ -36,8 +37,9 @@ import java.util.stream.IntStream;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import tlc2.module.Naturals;
 import tlc2.util.FP64;
-import tlc2.value.impl.SetOfRcdsValue.SubsetEnumerator;
+import tlc2.value.impl.SetOfFcnsOrRcdsValue.SubsetEnumerator;
 import util.UniqueString;
 
 public class SetOfRcrdValueTest {
@@ -97,7 +99,7 @@ public class SetOfRcrdValueTest {
 			final SubsetEnumerator rcds) {
 		for (int i = 0; i < set.size(); i++) {
 			// Check names are stable.
-			final RecordValue rcd = rcds.elementAt(i);
+			final RecordValue rcd = (RecordValue) rcds.elementAt(i);
 			assertArrayEquals(names, rcd.names);
 			// Check values are from correct range.
 			final Value[] rcdValues = rcd.values;
@@ -192,5 +194,27 @@ public class SetOfRcrdValueTest {
 		}
 
 		assertEquals(k, randomsubsetValues.size());
+	}
+
+	// [N0 : Nat, N1 : {}] = {}, so there is no element to enumerate, whereas
+	// enumerating Nat is what TLC cannot do.
+	@Test
+	public void testEmptyNonEnumerableField() {
+		final SetOfRcdsValue rcds = new SetOfRcdsValue(getNames(2),
+				new Value[] { Naturals.Nat(), new SetEnumValue() }, false);
+
+		assertEquals(0, rcds.elements().all().size());
+	}
+
+	// The same set indexed instead of enumerated, i.e. what RandomSubset asks for.
+	@Test
+	public void testRandomSubsetEmptyNonEnumerableField() {
+		final SetOfRcdsValue rcds = new SetOfRcdsValue(getNames(2),
+				new Value[] { Naturals.Nat(), new SetEnumValue() }, false);
+
+		assertEquals(0, rcds.size());
+		assertFalse(rcds.needBigInteger());
+		assertEquals(0, rcds.elements(1).all().size());
+		assertEquals(0, rcds.getRandomSubset(1).size());
 	}
 }

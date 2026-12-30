@@ -25,17 +25,18 @@
  ******************************************************************************/
 package tlc2.debug;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.eclipse.lsp4j.debug.EvaluateResponse;
+import org.eclipse.lsp4j.debug.StackFrame;
 import org.eclipse.lsp4j.debug.Variable;
 import org.junit.Test;
 
 import tlc2.debug.TLCStateStackFrame.DebuggerValue;
 import tlc2.output.EC;
+import tlc2.util.Context;
 import tlc2.value.impl.BoolValue;
 
 public class Debug02Test extends TLCDebuggerTestCase {
@@ -93,7 +94,7 @@ public class Debug02Test extends TLCDebuggerTestCase {
 		assertEquals("line 7, col 9 to line 7, col 9 of module Debug02", var.getResult());
 
 		// outer-most frame of Next => xx evaluated, xx' not yet
-		debugger.stepIn();
+		debugger.stepIn(2);
 		assertTrue(debugger.stack.peek() instanceof TLCActionStackFrame);
 		assertFalse(((TLCActionStackFrame) debugger.stack.peek()).state.allAssigned());
 		var = debugger.evaluate(RM, "x", 6, 9, 6, 9);
@@ -123,38 +124,55 @@ public class Debug02Test extends TLCDebuggerTestCase {
 		// xx' =~xx
 		debugger.stepIn();
 		assertTrue(debugger.stack.peek() instanceof TLCActionStackFrame);
-		assertFalse(((TLCActionStackFrame) debugger.stack.peek()).state.allAssigned());
+		TLCActionStackFrame peek = (TLCActionStackFrame) debugger.stack.peek();
+		assertFalse(peek.state.allAssigned());
 		var = debugger.evaluate(RM, "x", 6, 9, 6, 9);
 		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
-		assertEquals("TRUE", var.getResult());
+		assertEquals("FALSE", var.getResult());
 		var = debugger.evaluate(RM, "x", 7, 14, 7, 14);
 		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
-		assertEquals("TRUE", var.getResult());
+		assertEquals("FALSE", var.getResult());
 		var = debugger.evaluate(RM, "x", 7, 9, 7, 10);
 		assertEquals(null, var.getType());
 		assertEquals(DebuggerValue.NOT_EVALUATED, var.getResult());
 
 		debugger.stepIn();
 		assertTrue(debugger.stack.peek() instanceof TLCActionStackFrame);
-		assertTrue(((TLCActionStackFrame) debugger.stack.peek()).state.allAssigned());
+		assertFalse(((TLCActionStackFrame) debugger.stack.peek()).state.allAssigned());
 		var = debugger.evaluate(RM, "x", 6, 9, 6, 9);
 		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
-		assertEquals("TRUE", var.getResult());
+		assertEquals("FALSE", var.getResult());
 		var = debugger.evaluate(RM, "x", 7, 14, 7, 14);
 		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
-		assertEquals("TRUE", var.getResult());
-		var = debugger.evaluate(RM, "x", 7, 9, 7, 10);
-		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
 		assertEquals("FALSE", var.getResult());
+		var = debugger.evaluate(RM, "x", 7, 9, 7, 10);
+		assertEquals(null, var.getType());
+		assertEquals(DebuggerValue.NOT_EVALUATED, var.getResult());
 
 		// Assert that constants of a single module spec (a spec without instantiation
 		// and variables declared only in one module) gets flattened in the variable view.
 		final TLCActionStackFrame f = (TLCActionStackFrame) debugger.stack.peek();
-		final Variable[] variables = f.getVariables(f.getConstantsId());
-		assertEquals(1, variables.length);
+		Variable[] variables = f.getVariables(f.getConstantsId());
+		assertEquals(2, variables.length);
+		assertEquals("Debug02", variables[0].getName());
+		variables = f.getVariables(variables[0].getVariablesReference());
 		assertEquals("val", variables[0].getName());
 		assertEquals("42", variables[0].getValue());
-		assertArrayEquals(variables, f.getConstants());
+
+		debugger.setSpecBreakpoint();
+		StackFrame[] stepIn = debugger.continue_();
+		assertTLCNextStatesFrame(stepIn[0], 8, 20, 8, 23, RM, Context.Empty, 1);
+		assertTrue(debugger.stack.peek() instanceof TLCNextStatesStackFrame);
+		TLCNextStatesStackFrame f2 = (TLCNextStatesStackFrame) debugger.stack.peek();
+		assertTrue(f2.state.allAssigned());
+		var = debugger.evaluate(RM, "x", 6, 9, 6, 9);
+		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
+		assertEquals("FALSE", var.getResult());
+		var = debugger.evaluate(RM, "x", 7, 14, 7, 14);
+		assertEquals(BoolValue.ValTrue.getTypeString(), var.getType());
+		assertEquals("FALSE", var.getResult());
+		var = debugger.evaluate(RM, "x", 7, 9, 7, 10);
+		assertEquals(null, var.getType());
 		
 		// Remove all breakpoints and run the spec to completion.
 		debugger.unsetBreakpoints();

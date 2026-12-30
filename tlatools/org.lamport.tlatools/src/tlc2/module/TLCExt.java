@@ -28,13 +28,19 @@ package tlc2.module;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import tla2sany.semantic.ExprOrOpArgNode;
+import tla2sany.semantic.LevelConstants;
+import tla2sany.semantic.ModuleNode;
 import tla2sany.semantic.OpDeclNode;
+import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.StringNode;
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -51,9 +57,12 @@ import tlc2.tool.TLCStateMutExt;
 import tlc2.tool.coverage.CostModel;
 import tlc2.tool.impl.Tool;
 import tlc2.util.Context;
+import tlc2.util.FP64;
 import tlc2.util.IdThread;
 import tlc2.value.Values;
 import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.CounterExample;
+import tlc2.value.impl.IntValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.RecordValue;
 import tlc2.value.impl.StringValue;
@@ -88,7 +97,7 @@ public class TLCExt {
 
 	// This is likely only useful with a single worker, but let's synchronize
 	// anyway.
-	@Evaluation(definition = "PickSuccessor", module = "TLCExt", warn = false, silent = true)
+	@Evaluation(definition = "PickSuccessor", module = "TLCExt", warn = false, silent = true, minLevel = LevelConstants.ActionLevel)
 	public synchronized static Value pickSuccessor(final Tool tool, final ExprOrOpArgNode[] args, final Context c,
 			final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
 
@@ -116,6 +125,14 @@ public class TLCExt {
 			return BoolValue.ValTrue;
 		}
 
+		if (s1 == TLCState.Empty || !s1.allAssigned()) {
+			// Evaluates to TRUE if PickSuccessor is evaluated in the context of a
+			// constant- or state-level formula such as a state-constraint or invariant.
+			// Also evaluates to TRUE if PickSuccessor appears as part of the next-state
+			// relation before all primed variables are defined.
+			return BoolValue.ValTrue;
+		}
+		
 		Action action = null;
 		if (s1 instanceof TLCStateMutExt) {
 			action = s1.getAction();
@@ -167,6 +184,27 @@ public class TLCExt {
 				return BoolValue.ValFalse;
 			}
 		}
+	}
+
+	@TLAPlusOperator(identifier = "ToTrace", module = "TLCExt", warn = false)
+	public static Value lassoOrdinal(final Value val) {
+		if (!(val instanceof CounterExample)) {
+			throw new EvalException(EC.TLC_MODULE_ONE_ARGUMENT_ERROR,
+					new String[] { "ToTrace", "CounterExample", Values.ppr(val.toString()) });
+		}
+		return ((CounterExample) val).toTrace();
+	}
+
+	@Evaluation(definition = "CounterExample", module = "TLCExt", minLevel = 1, warn = false, silent = true)
+	public static Value error(final Tool tool, final ExprOrOpArgNode[] args, final Context c,
+			final TLCState s0, final TLCState s1, final int control, final CostModel cm) throws IOException {
+
+		final Object lookup = c.lookup(tool.getCounterExampleDef());
+		if (lookup instanceof Value) {
+			return (Value) lookup;
+		}
+		// No CounterExample.
+		return new CounterExample();
 	}
 
 	@Evaluation(definition = "Trace", module = "TLCExt", minLevel = 1, warn = false, silent = true)
@@ -257,14 +295,18 @@ public class TLCExt {
 	public static Value tlcDefer(final Tool tool, final ExprOrOpArgNode[] args, final Context c,
 			final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
 		try {
-			s1.setCallable(() -> {
+			// We should compare control to EvalControl.Primed instead of setting the
+			// callable on s0 and s1, but @Evaluation doesn't seem to correctly pass
+			// control in all scopes such as the next-state relation, state-, and
+			// action-constraints.  
+			Stream.of(s0, s1).forEach(s -> s.setCallable(() -> {
 				final Value[] argVals = new Value[args.length];
 				// evaluate the operator's arguments:
 				for (int i = 0; i < args.length; i++) {
 					argVals[i] = tool.eval(args[i], c, s0, s1, control, cm);
 				}
 				return null;
-			});
+			}));
 		} catch (Throwable e) {
 			Assert.fail(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, new String[] { "TLCDefer", e.getMessage() });
 		}
@@ -284,5 +326,162 @@ public class TLCExt {
 		}
 		final StringValue str = (StringValue) val;
 		return ModelValue.add(str.val.toString());
+	}
+	
+	private static final ReentrantReadWriteLock tlcEval2Lock = new ReentrantReadWriteLock();
+	
+	@SuppressWarnings("unchecked")
+	@Evaluation(definition = "TLCCache", module = "TLCExt", warn = false, silent = true)
+	public static Value tlcEval2(final Tool tool, final ExprOrOpArgNode[] args, final Context c, final TLCState s0,
+			final TLCState s1, final int control, final CostModel cm) {
+
+		final ExprOrOpArgNode expr = args[0];
+		final ExprOrOpArgNode closure = args[1];
+
+		if (expr.getLevel() == LevelConstants.ConstantLevel) {
+			final Value key = tool.eval(closure, c, s0, s1, control, cm);
+			
+			ReentrantReadWriteLock.ReadLock readLock = tlcEval2Lock.readLock();
+			ReentrantReadWriteLock.WriteLock writeLock = null;
+			readLock.lock();
+			try {
+				HashMap<Value, Value> cache = (HashMap<Value, Value>)expr.getToolObject(tool.getId());
+				Value value = null;
+				if (cache != null) {
+					value = cache.get(key);
+				}
+				if (value != null) {
+					return value;
+				}
+				
+				readLock.unlock();
+				readLock = null;
+				
+				// Now get the write lock, but assume nothing stayed put.
+				// Other writers might have done some or all of your work for you.
+				writeLock = tlcEval2Lock.writeLock();
+				writeLock.lock();
+				
+				if (cache == null) {
+					// Re-fetch the cache if it was missing before, in case it's allocated now.
+					cache = (HashMap<Value, Value>)expr.getToolObject(tool.getId());
+				}
+				if (cache == null) {
+					cache = new HashMap<>();
+					expr.setToolObject(tool.getId(), cache);
+				}
+				
+				value = cache.get(key);
+				if (value != null) {
+					return value;
+				}
+				
+				// The element is still missing. Populate it (may recursively read and/or write lock)..
+				value = tool.eval(expr, c, s0, s1, control, cm);
+				// This is needed to ensure the value is usable from any thread going forward.
+				value.initialize();
+				
+				cache.put(key, value);
+				return value;
+			} finally {
+				if (readLock != null) {
+					readLock.unlock();
+				}
+				if (writeLock != null) {
+					writeLock.unlock();
+				}
+			}
+		} else if ( expr.getLevel() == LevelConstants.VariableLevel) {
+			final int key = expr.hashCode() ^ closure.hashCode() ^ tool.eval(closure, c, s0).hashCode();
+
+			final Value value = s0.getCached(key);
+			if (value != null) {
+				return value;
+			}
+
+			return s0.setCached(key, tool.eval(expr, c, s0, s1, control, cm));
+		}
+
+		// For action or temporal formulas, all we do is to evaluate the TLA+
+		// expression--nothing is cached!
+		return null; // Returning null here causes Tool.java to evaluate the original expression.
+	}
+
+	@TLAPlusOperator(identifier = "TLCFP", module = "TLCExt", warn = false)
+	public static synchronized IntValue tlcFingerprint(final Value val) {
+		val.deepNormalize();
+		// TLC has no value to represent a long, thus, downcast to int.
+		// However, note tla2sany.semantic.NumeralNode#bigVal
+		return IntValue.gen(FP64.Hash(val.fingerPrint(FP64.New())));
+	}
+
+	@Evaluation(definition = "TLCEvalDefinition", module = "TLCExt", warn = false, silent = true)
+	public static Value tlcDefByName(final Tool tool, final ExprOrOpArgNode[] args, final Context c, final TLCState s0,
+			final TLCState s1, final int control, final CostModel cm) {
+		
+		// Determine the name of the definition to evaluate.
+		final Value v = tool.eval(args[0], c, s0, s1, control, cm);
+		if (!(v instanceof StringValue)) {
+			throw new EvalException(EC.TLC_MODULE_ONE_ARGUMENT_ERROR,
+					new String[] { "TLCEvalDefinition", "string", Values.ppr(v.toString()) });
+		}	
+		final StringValue sv = (StringValue) v;
+		
+		final ModuleNode mn = tool.getSpecProcessor().getModuleTbl().getRootModule();
+		assert mn != null;
+		
+		// Try to find the definition (not declaration, ...) starting at the root module.
+		final OpDefNode opDef = mn.getOpDef(sv.val);
+		if (opDef == null) {
+			throw new EvalException(EC.TLC_MODULE_ONE_ARGUMENT_ERROR,
+					new String[] { "TLCEvalDefinition", "name of a definition reachable from the root module", Values.ppr(v.toString()) });
+		}
+		
+		if (opDef.getArity() != 0) {
+			throw new EvalException(EC.TLC_MODULE_ONE_ARGUMENT_ERROR,
+					new String[] { "TLCEvalDefinition", "a zero-arity definition", opDef.getSignature() });
+		}
+		
+		// Evaluate (the body of) the requested definition in the existing scope (context & states).
+		return tool.eval(opDef.getBody(), c, s0, s1, control, cm);
+	}
+
+	@TLAPlusOperator(identifier = "TLCGetOrDefault", module = "TLCExt", warn = false)
+	public static Value tlcGetOrDefault(final Value vidx, final Value defVal) {
+		// Partially Copy&Pasted from TLCGetSet.java.
+		if (vidx instanceof IntValue) {
+			final int idx = ((IntValue) vidx).val;
+			final Thread th = Thread.currentThread();
+			Value res = null;
+			if (th instanceof IdThread) {
+				res = (Value) ((IdThread) th).getLocalValue(idx);
+			} else if (TLCGlobals.mainChecker != null) {
+				res = (Value) tlc2.TLCGlobals.mainChecker.getValue(0, idx);
+			} else if (tlc2.TLCGlobals.simulator != null) {
+				res = (Value) tlc2.TLCGlobals.simulator.getLocalValue(idx);
+			}
+			if (res == null) {
+				return defVal;
+			}
+			return res;
+		} else if (vidx instanceof StringValue) {
+			final StringValue strVal = (StringValue) vidx;
+			if (strVal.val.toString().startsWith(TLCGetSet.NAMED_REGISTER_PREFIX)) {
+				final Thread th = Thread.currentThread();
+				Value res = null;
+				if (th instanceof IdThread) {
+					res = (Value) ((IdThread) th).getNamedRegister(strVal.val);
+				} else if (TLCGlobals.mainChecker != null) {
+					res = (Value) tlc2.TLCGlobals.mainChecker.getNamedValue(0, strVal.val);
+				} else if (tlc2.TLCGlobals.simulator != null) {
+					res = (Value) tlc2.TLCGlobals.simulator.getLocalNamedValue(strVal.val);
+				}
+				if (res == null) {
+					return defVal;
+				}
+				return res;
+			}
+		}
+		return defVal;
 	}
 }

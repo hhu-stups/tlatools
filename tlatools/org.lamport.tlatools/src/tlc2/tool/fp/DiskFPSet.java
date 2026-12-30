@@ -1,5 +1,7 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
+
 package tlc2.tool.fp;
 
 import java.io.EOFException;
@@ -770,9 +772,17 @@ public abstract class DiskFPSet extends FPSet implements FPSetStatistic {
 		// statistics code to speed up recovery. Thus, recovery relys on
 		// exclusive access to the fingerprint set, which it has during
 		// recovery.
-		long fp0 = fp & FLUSHED_MASK;
-		boolean unique = !this.memInsert(fp0);
-		Assert.check(unique, EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, "");
+		final long fp0 = fp & FLUSHED_MASK;
+		final boolean unique = !this.memInsert(fp0);
+		if (!unique) {
+			if (!Boolean.getBoolean(DiskFPSet.class.getName() + ".error2warning")) {
+				Assert.fail(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, "");
+			}
+			// Report the duplicate fingerprint but continue recovery because fingerprint
+			// duplication doesn't affect soundness and completeness of safety checking.
+			MP.printWarning(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT,
+					String.format("Encountered duplicate fingerprint value %s", Long.toString(fp0)));
+		}
 		if (needsDiskFlush()) {
 			this.flusher.flushTable();
 		}
@@ -1039,6 +1049,14 @@ public abstract class DiskFPSet extends FPSet implements FPSetStatistic {
 		}
 
 		/**
+		 * Release the resources held by this flusher.
+		 */
+		protected void shutdown() {
+			// no-op
+			// subclasses may override
+		}
+
+		/**
 		 * Flush the contents of in-memory "this.tbl" to the backing disk file, and update
 		 * "this.index". This method requires that "this.rwLock" has been acquired
 		 * for writing by the caller, and that the mutex "this.rwLock" is also held.
@@ -1094,7 +1112,7 @@ public abstract class DiskFPSet extends FPSet implements FPSetStatistic {
 			// create temporary file
 			File tmpFile = new File(tmpFilename);
 			tmpFile.delete();
-			RandomAccessFile tmpRAF = new BufferedRandomAccessFile(tmpFile, "rw");
+			BufferedRandomAccessFile tmpRAF = new BufferedRandomAccessFile(tmpFile, "rw");
 			tmpRAF.setLength((getTblCnt() + fileCnt) * FPSet.LongSize);
 
 			// merge
@@ -1128,7 +1146,7 @@ public abstract class DiskFPSet extends FPSet implements FPSetStatistic {
 			poolIndex = 0;
 		}
 		
-		protected abstract void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, RandomAccessFile outRAF) throws IOException;
+		protected abstract void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, BufferedRandomAccessFile outRAF) throws IOException;
 		
 	}
 	

@@ -5,6 +5,7 @@ package tla2sany.semantic;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -124,7 +125,7 @@ public class InstanceNode extends LevelNode {
 //  private SetOfArgLevelConstraints argLevelConstraints;
 //  private HashSet argLevelParams;
 
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
     /***********************************************************************
     * I believe this should only be called once, with itr = 1.            *
     ***********************************************************************/
@@ -141,11 +142,11 @@ public class InstanceNode extends LevelNode {
     * Level check the components this.module and this.substs[i].getExpr(). *
     ***********************************************************************/
     this.levelCorrect = true;
-    if (!this.module.levelCheck(itr)) {
+    if (!this.module.levelCheck(itr, errors)) {
       this.levelCorrect = false;
     }
     for (int i = 0; i < this.substs.length; i++ ) {
-      if (!this.substs[i].getExpr().levelCheck(itr)) {
+      if (!this.substs[i].getExpr().levelCheck(itr, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -154,8 +155,8 @@ public class InstanceNode extends LevelNode {
     for (int i = 0; i < this.substs.length; i++ ) {
       SymbolNode mparam = substs[i].getOp();
       ExprOrOpArgNode mexp = substs[i].getExpr();
-      mexp.levelCheck(itr) ;
-      mparam.levelCheck(itr);
+      mexp.levelCheck(itr, errors) ;
+      mparam.levelCheck(itr, errors);
         /*****************************************************************
         * Have to call levelCheck on these objects before calling        *
         * getLevel.                                                      *
@@ -163,15 +164,18 @@ public class InstanceNode extends LevelNode {
       /*********************************************************************
       * Check level constraints for a constant module.                     *
       *********************************************************************/
-      if (!this.module.isConstant()) {
+      if (!this.module.isConstant(errors)) {
         if (mexp.getLevel() > mparam.getLevel()) {
-          if (mexp.levelCheck(itr) && mparam.levelCheck(itr)) {
-            errors.addError(
+          if (mexp.levelCheck(itr, errors) && mparam.levelCheck(itr, errors)) {
+            errors.addMessage(
+               ErrorCode.INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINTS_EXCEEDED,
                this.stn.getLocation(),
-               "Level error in instantiating module '" + module.getName() +
-               "':\nThe level of the expression or operator substituted for '"
-                   + mparam.getName() +
-               "' \nmust be at most " + mparam.getLevel() + ".");
+               "Level error in instantiating module '%s':\n"
+                   + "The level of the expression or operator substituted for '%s' \n"
+                   + "must be at most %s.",
+               module.getName(),
+               mparam.getName(),
+               mparam.getLevel());
           }
           this.levelCorrect = false;
          } //  if (mexp.getLevel() > mparam.getLevel())
@@ -186,11 +190,13 @@ public class InstanceNode extends LevelNode {
         if (   (   (op.getKind() == UserDefinedOpKind)
                 || (op.getKind() == BuiltInKind))
             && ( ! ((OpDefNode) op).isLeibniz)) {
-          errors.addError(
+          errors.addMessage(
+               ErrorCode.INSTANCE_SUBSTITUTION_NON_LEIBNIZ_OPERATOR,
                this.stn.getLocation(),
-               "Error in instantiating module '" + module.getName() +
-               "':\n A non-Leibniz operator substituted for '"
-                   + mparam.getName() + "'.");
+               "Error in instantiating module '%s':\n"
+                   + " A non-Leibniz operator substituted for '%s'.",
+               module.getName(),
+               mparam.getName());
             } // if ;
         } // if (mexp.getKind() == OpArgKind) ;
       } // for i
@@ -206,11 +212,15 @@ public class InstanceNode extends LevelNode {
       Integer plevel = (Integer)lcSet.get(mparam);
       if (plevel != null &&
           mexp.getLevel() > plevel.intValue()) {
-        if (mexp.levelCheck(itr)) {
-          errors.addError(this.stn.getLocation(),
-            "Level error in instantiating module '" + module.getName() +
-            "':\nThe level of the expression or operator substituted for '" +
-            mparam.getName() + "' \nmust be at most " + plevel + ".");
+        if (mexp.levelCheck(itr, errors)) {
+          errors.addMessage(ErrorCode.INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINTS_EXCEEDED,
+            this.stn.getLocation(),
+            "Level error in instantiating module '%s':\n"
+                + "The level of the expression or operator substituted for '%s' \n"
+                + "must be at most %s.",
+            module.getName(),
+            mparam.getName(),
+            plevel);
         }
         this.levelCorrect = false;
       }
@@ -221,7 +231,7 @@ public class InstanceNode extends LevelNode {
         for (int j = 0; j < alen; j++) {
           ParamAndPosition pap = new ParamAndPosition(mparam, j);
           Integer alevel = (Integer)alcSet.get(pap);
-          boolean opDefLevelCheck = opDef.levelCheck(itr) ;
+          boolean opDefLevelCheck = opDef.levelCheck(itr, errors) ;
             /***************************************************************
             * Need to call opDef.levelCheck before calling                 *
             * opDef.getMaxLevel.                                           *
@@ -233,11 +243,16 @@ public class InstanceNode extends LevelNode {
               * Apparently, we only bother reporting this error if level   *
               * checking opDef didn't cause an error.                      *
               *************************************************************/
-              errors.addError(
+              errors.addMessage(
+            	ErrorCode.INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINT_NOT_MET,
                 this.stn.getLocation(),
-                "Level error in instantiating module '" + module.getName() +
-                  "':\nThe level of the argument " + j + " of the operator " +
-                  opDef.getName() + " \nmust be at least " + plevel + ".");
+                "Level error in instantiating module '%s':\n"
+                    + "The level of the argument %s of the operator %s \n"
+                    + "must be at least %s.",
+                module.getName(),
+                j + 1,
+                opDef.getName(),
+                alevel);
             }
             this.levelCorrect = false;
           }
@@ -254,7 +269,7 @@ public class InstanceNode extends LevelNode {
           if (alp.op == pi &&
               alp.param == this.substs[j].getOp()) {
             SymbolNode op = ((OpArgNode)this.substs[i].getExpr()).getOp();
-            boolean opLevelCheck = op.levelCheck(itr) ;
+            boolean opLevelCheck = op.levelCheck(itr, errors) ;
                /************************************************************
                * Need to level check before calling op.getMaxLevel.        *
                ************************************************************/
@@ -262,14 +277,17 @@ public class InstanceNode extends LevelNode {
                 this.substs[j].getExpr().getLevel() >
                    ((OpDefNode)op).getMaxLevel(alp.i)) {
               if (opLevelCheck &&
-                  this.substs[j].getExpr().levelCheck(itr)) {
-                errors.addError(
+                  this.substs[j].getExpr().levelCheck(itr, errors)) {
+                errors.addMessage(
+                   ErrorCode.INSTANCE_SUBSTITUTION_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED,
                    this.stn.getLocation(),
-                   "Level error when instantiating module '" +
-                      module.getName() + "':\nThe level of the argument " +
-                      alp.i + " of the operator " +
-                      pi.getName() + "' \nmust be at most " +
-                      ((OpDefNode)op).getMaxLevel(alp.i) + ".");
+                      "Level error when instantiating module '%s':\n"
+                          + "The level of the argument %s of the operator %s' \n"
+                          + "must be at most %s.",
+                      module.getName(),
+                      alp.i,
+                      pi.getName(),
+                      ((OpDefNode)op).getMaxLevel(alp.i));
               }
               this.levelCorrect = false;
             }
@@ -281,7 +299,7 @@ public class InstanceNode extends LevelNode {
     // Calculate level information.
 //    this.levelConstraints = new SetOfLevelConstraints();
     lcSet = Subst.getSubLCSet(this.module, this.substs,
-                              this.module.isConstant(), itr);
+                              this.module.isConstant(errors), itr, errors);
       /*********************************************************************
       * At this point, levelCheck(itr) has been called on this.module and  *
       * on all nodes substs[i].getExpr(), which is a precondition for      *
@@ -306,7 +324,7 @@ public class InstanceNode extends LevelNode {
     }
 
 //    this.argLevelConstraints = new SetOfArgLevelConstraints();
-    alcSet = Subst.getSubALCSet(this.module, this.substs, itr);
+    alcSet = Subst.getSubALCSet(this.module, this.substs, itr, errors);
     iter = alcSet.keySet().iterator();
     while (iter.hasNext()) {
       ParamAndPosition pap = (ParamAndPosition)iter.next();
@@ -413,17 +431,17 @@ public class InstanceNode extends LevelNode {
     visitor.postVisit(this);
   }
 
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
-    String ret = "\n*InstanceNode " + super.toString(depth) +
+    String ret = "\n*InstanceNode " + super.toString(depth, errors) +
                  "  InstanceName = " + (name == null ? "(none)" : name.toString()) +
                  Strings.indent(2, "\nModule: " + module.getName())
    +             Strings.indent(2, "\nlocal: " + this.local);
     if (params.length > 0) {
       ret += Strings.indent(2,"\nInstance parameters:");
       for ( int i = 0; i < params.length; i++ ) {
-        ret += Strings.indent(4,params[i].toString(depth-1));
+        ret += Strings.indent(4,params[i].toString(depth-1, errors));
       }
     }
 
@@ -433,23 +451,23 @@ public class InstanceNode extends LevelNode {
         ret += Strings.indent(2,
                               Strings.indent(2, "\nSubst:" +
                                              (substs[i] != null ?
-                                              Strings.indent(2, substs[i].toString(depth-1)) :
+                                              Strings.indent(2, substs[i].toString(depth-1, errors)) :
                                               "<null>")));
       }
     }
     return ret;
   }
 
-  protected Element getLevelElement(Document doc, tla2sany.xml.SymbolContext context) {
+  protected Element getLevelElement(Document doc, tla2sany.xml.SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
 
       Element sbts = doc.createElement("substs");
       for (int i=0; i<substs.length; i++) {
-        sbts.appendChild(substs[i].export(doc,context));
+        sbts.appendChild(substs[i].export(doc,context, filter));
       }
 
       Element prms = doc.createElement("params");
       for (int i=0; i<params.length; i++) {
-        prms.appendChild(params[i].export(doc,context));
+        prms.appendChild(params[i].export(doc,context, filter));
       }
 
       Element ret = doc.createElement("InstanceNode");
@@ -457,6 +475,10 @@ public class InstanceNode extends LevelNode {
       ret.appendChild(appendText(doc, "module", module.getName().toString() ));
       ret.appendChild(sbts);
       ret.appendChild(prms);
+      if (this.isLocal()) {
+        ret.appendChild(doc.createElement("local"));
+      }
+
       return ret;
     }
 

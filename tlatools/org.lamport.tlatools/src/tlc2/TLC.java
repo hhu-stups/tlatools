@@ -14,35 +14,46 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import model.InJarFilenameToStream;
 import model.ModelInJar;
+import tla2sany.semantic.ErrorCode;
 import tlc2.debug.TLCDebugger;
 import tlc2.output.EC;
 import tlc2.output.ErrorTraceMessagePrinterRecorder;
 import tlc2.output.MP;
 import tlc2.output.Messages;
 import tlc2.tool.DFIDModelChecker;
-import tlc2.tool.ITool;
 import tlc2.tool.ModelChecker;
 import tlc2.tool.Simulator;
-import tlc2.tool.SingleThreadedSimulator;
 import tlc2.tool.fp.FPSet;
 import tlc2.tool.fp.FPSetConfiguration;
 import tlc2.tool.fp.FPSetFactory;
 import tlc2.tool.impl.DebugTool;
 import tlc2.tool.impl.FastTool;
+import tlc2.tool.impl.ParameterizedSpecObj;
+import tlc2.tool.impl.ParameterizedSpecObj.Constraint;
+import tlc2.tool.impl.ParameterizedSpecObj.InvariantTemplate;
+import tlc2.tool.impl.ParameterizedSpecObj.PostCondition;
+import tlc2.tool.impl.ParameterizedSpecObj.RuntimeInvariantTemplate;
+import tlc2.tool.impl.ParameterizedSpecObj.View;
 import tlc2.tool.impl.Tool;
 import tlc2.tool.management.ModelCheckerMXWrapper;
 import tlc2.tool.management.TLCStandardMBean;
+import tlc2.tool.queue.IStateQueue;
 import tlc2.util.DotStateWriter;
 import tlc2.util.FP64;
 import tlc2.util.IStateWriter;
@@ -50,6 +61,7 @@ import tlc2.util.NoopStateWriter;
 import tlc2.util.RandomGenerator;
 import tlc2.util.StateWriter;
 import tlc2.value.RandomEnumerableValues;
+import util.Assert;
 import util.Assert.TLCRuntimeException;
 import util.DebugPrinter;
 import util.ExecutionStatisticsCollector;
@@ -77,7 +89,7 @@ public class TLC {
 	/**
 	 * Whether the TLA+ spec is encoded in a .jar file, not a TLA+ text file.
 	 */
-    private static boolean MODEL_PART_OF_JAR = false;
+    private boolean modelPartOfJar = false;
     
     /**
      * Possible TLC run modes: either model checking or simulation.
@@ -153,7 +165,7 @@ public class TLC {
     /**
      * The number of traces/behaviors to generate in simulation mode
      */
-    private static long traceNum = Long.MAX_VALUE;
+    private long traceNum = Long.MAX_VALUE;
 
     /**
      * Name of the file to which to write state traces.
@@ -165,6 +177,7 @@ public class TLC {
      */
     private int traceDepth;
     private FilenameToStream resolver;
+    private final List<DumpTraceFormat> dumpTraceFormats = new ArrayList<>();
 
     /**
 	 * Whether welcome message has already been printed.
@@ -176,14 +189,16 @@ public class TLC {
      */
     private FPSetConfiguration fpSetConfiguration;
     
+    private final Map<String, Object> params;
+    
     private int debugPort = -1;
-    private boolean suspend = true;
-    private boolean halt = true;
+    private boolean suspend = !Boolean.getBoolean(TLC.class.getName() + ".nosuspend");
+    private boolean halt = !Boolean.getBoolean(TLC.class.getName() + ".nohalt");
     
     /**
      * Interface to retrieve model properties.
      */
-    private volatile ITool tool;
+    private volatile Tool tool;
 
     /**
      * Records errors as TLC runs.
@@ -218,6 +233,8 @@ public class TLC {
         traceDepth = 100;
 
         fpSetConfiguration = new FPSetConfiguration();
+
+        params = new HashMap<>();
 	}
 
     /*
@@ -248,8 +265,12 @@ public class TLC {
      *		Defaults to 1
      *  o -dfid num: use depth-first iterative deepening with initial depth num
      *  o -cleanup: clean up the states directory
+     *  o -dumpTrace format file: dump all counter-examples into file in the given format.
+     *  o -loadTrace format file: load a trace from file in the given format to use as a constraint
+     *      (not supported in simulation mode).
      *  o -dump [dot] file: dump all the states into file. If "dot" as sub-parameter
      *					is given, the output will be in dot notation.
+     *  o -postCondition mod!op: Evaluate the operator op in module mod after state-space exploration.
      *  o -difftrace: when printing trace, show only
      *					the differences between successive states
      *		Defaults to printing full state descriptions if not specified
@@ -313,7 +334,7 @@ public class TLC {
 
 		final MailSender ms = new MailSender();
 		// Setup how spec files will be resolved in the filesystem.
-		if (MODEL_PART_OF_JAR) {
+		if (tlc.modelPartOfJar) {
 			// There was not spec file given, it instead exists in the
 			// .jar file being executed. So we need to use a special file
 			// resolver to parse it.
@@ -375,9 +396,38 @@ public class TLC {
 		
 		return true;
 	}
+    
+    /**
+     * Validates a single numeric code as either a TLC or SANY code and passes
+     * it to the appropriate consumer.
+     *
+     * @throws IllegalArgumentException if the code is unknown.
+     */
+    private static void classifyMessageCode(int code, Consumer<Integer> onTlc, Consumer<ErrorCode> onSany) {
+        if (EC.isKnownCode(code)) {
+            onTlc.accept(code);
+        } else if (ErrorCode.isStandardValue(code)) {
+            onSany.accept(ErrorCode.fromStandardValue(code));
+        } else {
+            throw new IllegalArgumentException("unknown message code: " + code);
+        }
+    }
 
-	public static void setTraceNum(long aTraceNum) {
-		traceNum = aTraceNum;
+	/**
+	 * Generic method to check for overlap between two sets of codes
+	 * @param <T> the type of the codes
+	 * @param suppressedCodes the set of suppressed codes
+	 * @param messagesAsErrorCodes the set of messages as error codes
+	 * @return true if there is no overlap, false otherwise
+	 */
+	private <T> boolean checkForMessageCodeOverlap(final Set<T> suppressedCodes, final Set<T> messagesAsErrorCodes) {
+		final Set<T> intersection = new HashSet<>(suppressedCodes);
+		intersection.retainAll(messagesAsErrorCodes);
+		if (!intersection.isEmpty()) {
+			printErrorMsg("Error: The following codes were set to both -suppressMessages and -messagesAsErrors: " + intersection);
+			return false;
+		}
+		return true;
 	}
 
     /**
@@ -395,10 +445,19 @@ public class TLC {
 	    boolean colorize = false;
 	    boolean actionLabels = false;
 		boolean snapshot = false;
+		boolean constrained = false;
+		boolean stuttering = false;
+		boolean strict = false;
 		
 		boolean generateTESpec = true;
+		boolean generateTESpecBinaryTrace = true;
 		boolean forceGenerateTESpec = false;
 		Path teSpecOut = null;
+
+		final Set<Integer> tlcSuppressedCodes = new HashSet<>();
+		final Set<Integer> tlcMessagesAsErrorCodes = new HashSet<>();
+		final Set<ErrorCode> sanySuppressedCodes = new HashSet<>();
+		final Set<ErrorCode> sanyMessagesAsErrorCodes = new HashSet<>();
 		
         // SZ Feb 20, 2009: extracted this method to separate the 
         // parameter handling from the actual processing
@@ -419,7 +478,7 @@ public class TLC {
 				// "file=..." and "num=..." are only relevant for simulation which is why they
 				// are args to "-simulate".
 				if ((index < args.length) && (args[index].contains("stats=") || args[index].contains("file=")
-						|| args[index].contains("num="))) {
+						|| args[index].contains("num=") ||args[index].contains("sched"))) {
 					final String[] simArgs = args[index].split(",");
 					index++; // consume simulate args
 					for (String arg : simArgs) {
@@ -431,8 +490,16 @@ public class TLC {
 							traceActions = "BASIC";
 						} else if (arg.equals("stats=full")) {
 							traceActions = "FULL";
+						} else if (arg.equals("sched=rl")) {
+							System.setProperty(Simulator.class.getName() + ".rl", Boolean.TRUE.toString());
+						} else if (arg.equals("sched=rlaction")) {
+							System.setProperty(Simulator.class.getName() + ".rlaction", Boolean.TRUE.toString());
 						}
 					}
+                    if(traceNum == Long.MAX_VALUE && traceFile != null) {
+                        printErrorMsg("Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.");
+                        return false;
+                    }
 				}
 			} else if (args[index].equals("-modelcheck")) {
 				index++;
@@ -452,6 +519,47 @@ public class TLC {
             {
                 index++;
                 TLCGlobals.warn = false;
+            } else if (args[index].equals("-suppressMessages"))
+            {
+                index++;
+                if (index >= args.length) {
+                    printErrorMsg("Error: -suppressMessages requires a comma-separated list of message codes.");
+                    return false;
+                }
+                try {
+                    Arrays.stream(args[index++].split(","))
+                          .map(String::trim)
+                          .mapToInt(Integer::parseInt)
+                          .forEach(code -> classifyMessageCode(code,
+                              tlcSuppressedCodes::add,
+                              sanyCode -> {
+                                  if (sanyCode.getSeverityLevel() == ErrorCode.ErrorLevel.ERROR) {
+                                      throw new IllegalArgumentException(
+                                          "code " + code + " is an error and cannot be suppressed.");
+                                  }
+                                  sanySuppressedCodes.add(sanyCode);
+                              }));
+                } catch (IllegalArgumentException e) {
+                    printErrorMsg("Error: " + e.getMessage());
+                    return false;
+                }
+            } else if (args[index].equals("-messagesAsErrors"))
+            {
+                index++;
+                if (index >= args.length) {
+                    printErrorMsg("Error: -messagesAsErrors requires a comma-separated list of message codes.");
+                    return false;
+                }
+                try {
+                    Arrays.stream(args[index++].split(","))
+                          .map(String::trim)
+                          .mapToInt(Integer::parseInt)
+                          .forEach(code -> classifyMessageCode(code,
+                              tlcMessagesAsErrorCodes::add, sanyMessagesAsErrorCodes::add));
+                } catch (IllegalArgumentException e) {
+                    printErrorMsg("Error: " + e.getMessage());
+                    return false;
+                }
             } else if (args[index].equals("-gzip"))
             {
                 index++;
@@ -472,12 +580,48 @@ public class TLC {
             {
                 index++;
                 TLCGlobals.debug = true;
+            } else if (args[index].equals("-inv"))
+            {
+				index++;
+				final String expr = args[index++];
+
+				// Hack to handle expressions that depend on modules on the fly, i.e., LET T ==
+				// INSTANCE TLC N == INSTANCE Naturals IN T!... /\ N!...
+				final Pattern pattern = Pattern.compile("INSTANCE\\s+(\\w+)");
+				final Matcher matcher = pattern.matcher(expr);
+				final Set<String> modules = new HashSet<>();
+				while (matcher.find()) {
+					modules.add(matcher.group(1));
+				}
+
+				@SuppressWarnings("unchecked")
+				final List<InvariantTemplate> invs = (List<InvariantTemplate>) params
+						.computeIfAbsent(ParameterizedSpecObj.INVARIANT, k -> new ArrayList<InvariantTemplate>());
+				invs.add(new RuntimeInvariantTemplate(modules, expr));
+            } else if (args[index].equals("-invlevel"))
+            {
+				index++;
+				try {
+					Integer.parseInt(args[index]);
+				} catch (NumberFormatException e) {
+					printErrorMsg("Error: An integer for -invlevel required." + " But encountered " + args[index]);
+					return false;
+				}
+				@SuppressWarnings("unchecked")
+				final List<InvariantTemplate> invs = (List<InvariantTemplate>) params.computeIfAbsent(ParameterizedSpecObj.INVARIANT,
+						k -> new ArrayList<InvariantTemplate>());
+				// Explicitly depend on TLC and Naturals because those two modules are not
+				// guaranteed to be EXTENDED by the root module. Use underscore prefixes to
+				// avoid name clashes with user modules.
+				invs.add(new RuntimeInvariantTemplate(Set.of("TLC", "Naturals"), String.format(
+						"LET _T == INSTANCE TLC _N == INSTANCE Naturals IN _N!<(_T!TLCGet(\"level\"), %s)", args[index++])));
             } else if (args[index].equals("-debugger"))
             {
-                index++;
-                debugPort = 4712;  //standard port.
+				index++;
+				debugPort = 4712; // standard port.
 				if ((index < args.length) && (args[index].contains("port=") || args[index].contains("nosuspend")
-						|| args[index].contains("nohalt"))) {
+						|| args[index].contains("nohalt") || args[index].contains("suspend")
+						|| args[index].contains("halt"))) {
 					suspend = !args[index].toLowerCase().contains("nosuspend");
 					halt = !args[index].toLowerCase().contains("nohalt");
 
@@ -501,6 +645,10 @@ public class TLC {
             {
             	index++;
             	generateTESpec = false;
+            } else if (args[index].equals("-noGenerateSpecTEBin") || args[index].equalsIgnoreCase("-noTEBin"))
+            {
+            	index++;
+            	generateTESpecBinaryTrace = false;
             } else if (args[index].equals("-teSpecOutDir"))
             {
             	index++;
@@ -554,7 +702,22 @@ public class TLC {
             } else if (args[index].equals("-dump"))
             {
                 index++; // consume "-dump".
-                if (((index + 1) < args.length) && args[index].startsWith("dot"))
+                if (args[index].startsWith("class,"))
+                {
+                    // The provided class must extend the {@link tlc2.util.IStateWriter} interface
+                    // and a 0-arity constructor.  It will be searched on the classpath.
+					final String cls = args[index++].replace("class,", "");
+					try {
+						Class<? extends IStateWriter> clazz = Class.forName(cls).asSubclass(IStateWriter.class);
+						this.stateWriter = clazz.getDeclaredConstructor().newInstance();
+					} catch (final Exception e) {
+						e.printStackTrace();
+						printErrorMsg(
+								String.format("Trying to instantiate a custom IStateWriter implementation %s.", cls));
+						return false;
+					}
+                }
+                else if (((index + 1) < args.length) && args[index].startsWith("dot"))
                 {
                 	final String dotArgs = args[index].toLowerCase();
                 	index++; // consume "dot...".
@@ -562,6 +725,9 @@ public class TLC {
                 	colorize = dotArgs.contains("colorize");
                 	actionLabels = dotArgs.contains("actionlabels");
                 	snapshot = dotArgs.contains("snapshot");
+                	constrained = dotArgs.contains("constrained");
+                	stuttering = dotArgs.contains("stuttering");
+                	strict = dotArgs.contains("strict");
 					dumpFile = getDumpFile(args[index++], ".dot");
                 }
                 else if (index < args.length)
@@ -572,6 +738,92 @@ public class TLC {
                     printErrorMsg("Error: A file name for dumping states required.");
                     return false;
                 }
+            } else if (args[index].equalsIgnoreCase("-loadTrace"))
+            {
+				index++; // consume "-loadTrace".
+				if ((index + 1) < args.length) {
+					final String fmt = args[index++];
+					if ("tlc".equalsIgnoreCase(fmt)) {
+						@SuppressWarnings("unchecked")
+						final List<Constraint> computeIfAbsent = (List<Constraint>) params
+								.computeIfAbsent(ParameterizedSpecObj.CONSTRAINTS, k -> new ArrayList<Constraint>());
+						computeIfAbsent.add(
+								new Constraint("_TLCTrace", "_TLCTraceConstraint", "_TLCTraceInputFile", args[index++]));
+						params.putIfAbsent(ParameterizedSpecObj.VIEW, new View("_TLCTrace", "_TLCTraceView"));
+					} else if ("json".equalsIgnoreCase(fmt)) {
+						@SuppressWarnings("unchecked")
+						final List<Constraint> computeIfAbsent = (List<Constraint>) params
+								.computeIfAbsent(ParameterizedSpecObj.CONSTRAINTS, k -> new ArrayList<Constraint>());
+						computeIfAbsent.add(
+								new Constraint("_JsonTrace", "_JsonTraceConstraint", "_JsonTraceInputFile", args[index++]));
+						params.putIfAbsent(ParameterizedSpecObj.VIEW, new View("_JsonTrace", "_JsonTraceView"));
+					} else {
+						printErrorMsg("Error: Unknown format " + fmt + " given to -loadTrace.");
+						return false;
+					}
+				} else {
+					printErrorMsg("Error: A format and a file name for loading traces required.");
+					return false;
+				}
+            } else if (args[index].equalsIgnoreCase("-dumpTrace"))
+            {
+				index++; // consume "-dumpTrace".
+				if ((index + 1) < args.length) {
+					final String fmt = args[index++];
+					final DumpTraceFormat format = DumpTraceFormat.of(fmt);
+					if (format == null) {
+						printErrorMsg("Error: Unknown format " + fmt + " given to -dumpTrace.");
+						return false;
+					}
+					dumpTraceFormats.add(format);
+					@SuppressWarnings("unchecked")
+					final List<PostCondition> pcs = (List<PostCondition>) params.computeIfAbsent(
+							ParameterizedSpecObj.POST_CONDITIONS, k -> new ArrayList<PostCondition>());
+					pcs.add(new PostCondition(format.module, format.operator, format.constant, args[index++]));
+				} else {
+					printErrorMsg("Error: A format and a file name for dumping traces required.");
+					return false;
+				}
+            } else if (args[index].equalsIgnoreCase("-postCondition"))
+            {
+				index++; // consume "-postCondition".
+				if (index < args.length) {
+					@SuppressWarnings("unchecked")
+					final List<PostCondition> pcs = (List<PostCondition>) params
+							.computeIfAbsent(ParameterizedSpecObj.POST_CONDITIONS, k -> new ArrayList<PostCondition>());
+					final String moduleBangOp = args[index++];
+					if (!moduleBangOp.contains("!")) {
+						printErrorMsg("Module!Operator for postCondition required. Encountered: " + moduleBangOp);
+						return false;
+					}
+					final String[] parts = moduleBangOp.split("!");
+					if (parts.length != 2) {
+						printErrorMsg("Module!Operator for postCondition must be of the form module!operator. Encountered: " + moduleBangOp);
+						return false;
+					}
+					final String module = parts[0];
+					if (module.isEmpty()) {
+						printErrorMsg("Module name for postCondition required. Encountered: " + moduleBangOp);
+						return false;
+					}
+					if (module.contains(".")) {
+						printErrorMsg("Module name for postCondition must not contain a dot. Encountered: " + module);
+						return false;
+					}
+					final String def = parts[1];
+					if (def.isEmpty()) {
+						printErrorMsg("Operator name for postCondition required. Encountered: " + moduleBangOp);
+						return false;
+					}
+					if (def.contains(".")) {
+						printErrorMsg("Operator name for postCondition must not contain a dot. Encountered: " + def);
+						return false;
+					}
+					pcs.add(new PostCondition(module, def));
+				} else {
+					printErrorMsg("Error: Module!Operator for postCondition required.");
+					return false;
+				}
             } else if (args[index].equals("-coverage"))
             {
                 index++;
@@ -918,7 +1170,27 @@ public class TLC {
                 }
             }
         }
-                
+
+        // Conflict check: -nowarning cannot be combined with per-code controls.
+		final boolean hasSuppressedCodes = !sanySuppressedCodes.isEmpty() || !tlcSuppressedCodes.isEmpty();
+        if (!TLCGlobals.warn && hasSuppressedCodes) {
+            printErrorMsg("Error: -nowarning already suppresses all warnings, making"
+                + " -suppressMessages redundant. Remove -nowarning to suppress only the"
+                + " specified messages, or remove -suppressMessages to suppress all warnings.");
+            return false;
+        }
+		// Conflict check: -suppressMessages and -messagesAsErrors cannot overlap.
+		if (!checkForMessageCodeOverlap(tlcSuppressedCodes, tlcMessagesAsErrorCodes)
+				|| !checkForMessageCodeOverlap(sanySuppressedCodes, sanyMessagesAsErrorCodes)) {
+			return false;
+		}
+
+        // Apply per-code message controls MP.
+		MP.addTlcSuppressed(tlcSuppressedCodes);
+		MP.addTlcMessagesAsErrors(tlcMessagesAsErrorCodes);
+		MP.addSanySuppressed(sanySuppressedCodes);
+		MP.addSanyMessagesAsErrors(sanyMessagesAsErrorCodes);
+
         startTime = System.currentTimeMillis();
 
 		if (mainFile == null) {
@@ -926,7 +1198,7 @@ public class TLC {
 			// indicator to check the in-jar model/ folder for a spec.
 			// If a spec is found, use it instead.
 			if (ModelInJar.hasModel()) {
-				MODEL_PART_OF_JAR = true;
+				modelPartOfJar = true;
 				ModelInJar.loadProperties();
 				TLCGlobals.tool = true; // always run in Tool mode (to parse output by Toolbox later)
 				TLCGlobals.chkptDuration = 0; // never use checkpoints with distributed TLC (highly inefficient)
@@ -954,16 +1226,26 @@ public class TLC {
                 
 		
 		if (generateTESpec) {
+			// Get module name out of main file path
+			final File f = new File(mainFile);
+			final String mainModuleName = f.getName();
+
+			@SuppressWarnings("unchecked")
+			final List<PostCondition> pcs = generateTESpecBinaryTrace ? (List<PostCondition>) params
+					.computeIfAbsent(ParameterizedSpecObj.POST_CONDITIONS, k -> new ArrayList<PostCondition>()) : new ArrayList<>();
+
 			if (teSpecOut == null) {
-				this.teSpec = new TraceExplorationSpec(getTlaFileParentDir(mainFile), new Date(startTime), mainFile,
-						this.recorder);
+				this.teSpec = new TraceExplorationSpec(getTlaFileParentDir(mainFile), new Date(startTime), mainModuleName,
+						this.recorder, pcs);
 			} else {
 				if (teSpecOut.toString().toLowerCase().endsWith(TLAConstants.Files.TLA_EXTENSION)) {
-					this.teSpec = new TraceExplorationSpec(teSpecOut.getParent(), teSpecOut.getFileName().toFile()
-							.getName().replaceFirst(TLAConstants.Files.TLA_EXTENSION + "$", ""), mainFile,
-							this.recorder);
+					this.teSpec = new TraceExplorationSpec(
+							teSpecOut.getParent() == null ? Paths.get(".") : teSpecOut.getParent(),
+							teSpecOut.getFileName().toFile().getName().replaceFirst(
+									TLAConstants.Files.TLA_EXTENSION + "$", ""),
+							mainModuleName, this.recorder, pcs);
 				} else {
-					this.teSpec = new TraceExplorationSpec(teSpecOut, new Date(startTime), mainFile, this.recorder);
+					this.teSpec = new TraceExplorationSpec(teSpecOut, new Date(startTime), mainModuleName, this.recorder, pcs);
 				}
 			}
 		}
@@ -1010,7 +1292,7 @@ public class TLC {
 			}
 			try {
 				if (asDot) {
-					this.stateWriter = new DotStateWriter(dumpFile, colorize, actionLabels, snapshot);
+					this.stateWriter = new DotStateWriter(dumpFile, colorize, actionLabels, snapshot, constrained, stuttering, strict);
 				} else {
 					this.stateWriter = new StateWriter(dumpFile);
 				}
@@ -1071,6 +1353,7 @@ public class TLC {
                 UniqueString.internTbl.recover(fromChkpt);
             }
             FP64.Init(fpIndex);
+            checkDumpTraceModules();
     		
     		final RandomGenerator rng = new RandomGenerator();
             // Start checking:
@@ -1089,20 +1372,15 @@ public class TLC {
 				printStartupBanner(EC.TLC_MODE_SIMU, getSimulationRuntime(seed));
 				
 				Simulator simulator;
+				tool = new FastTool(mainFile, configFile, resolver, Tool.Mode.Simulation, params);
 				if (debugPort >= 0) {
-					assert TLCGlobals.getNumWorkers() == 1
-							: "TLCDebugger does not support running with multiple workers.";
 					final TLCDebugger instance = TLCDebugger.Factory.getInstance(debugPort, suspend, halt);
 					synchronized (instance) {
-						tool = new DebugTool(mainFile, configFile, resolver, Tool.Mode.Simulation, instance);
+						tool = new DebugTool(tool, instance);
 					}
-					simulator = new SingleThreadedSimulator(tool, metadir, traceFile, deadlock, traceDepth, 
-	                        traceNum, traceActions, rng, seed, resolver);
-				} else {
-					tool = new FastTool(mainFile, configFile, resolver, Tool.Mode.Simulation);
-					simulator = new Simulator(tool, metadir, traceFile, deadlock, traceDepth, 
-	                        traceNum, traceActions, rng, seed, resolver, TLCGlobals.getNumWorkers());
 				}
+				simulator = new Simulator(tool, metadir, traceFile, deadlock, traceDepth, 
+						traceNum, traceActions, rng, seed, resolver, TLCGlobals.getNumWorkers());
                 TLCGlobals.simulator = simulator;
                 result = simulator.simulate();
 			} else { // RunMode.MODEL_CHECK
@@ -1119,14 +1397,13 @@ public class TLC {
 				printStartupBanner(isBFS() ? EC.TLC_MODE_MC : EC.TLC_MODE_MC_DFS, getModelCheckingRuntime(fpIndex, fpSetConfiguration));
 				
             	// model checking
+				tool = new FastTool(mainFile, configFile, resolver, debugPort >= 0 ? Tool.Mode.MC_DEBUG : Tool.Mode.MC,
+						params);
 				if (debugPort >= 0) {
-					assert TLCGlobals.getNumWorkers() == 1 : "TLCDebugger does not support running with multiple workers.";
 					final TLCDebugger instance = TLCDebugger.Factory.getInstance(debugPort, suspend, halt);
 					synchronized (instance) {
-						tool = new DebugTool(mainFile, configFile, resolver, instance);
-					}
-				} else {
-					tool = new FastTool(mainFile, configFile, resolver);
+						tool = new DebugTool(tool, instance);
+					}											
 				}
                 deadlock = deadlock && tool.getModelConfig().getCheckDeadlock();
                 if (isBFS())
@@ -1196,6 +1473,60 @@ public class TLC {
         }
     }
     
+	// Checks with the resolver SANY will use, so modules supplied via TLA-Library
+	// count too, and fails before SANY reports only the module it cannot find.
+	private void checkDumpTraceModules() {
+		final FilenameToStream r = resolver != null ? resolver : ToolIO.getDefaultResolver();
+		for (final DumpTraceFormat format : dumpTraceFormats) {
+			if (format.communityModule == null) {
+				continue;
+			}
+			final File file = r.resolve(format.communityModule + TLAConstants.Files.TLA_EXTENSION, true);
+			if (file == null || !file.exists()) {
+				Assert.fail(EC.TLC_PARSING_FAILED2, String.format(
+						"%n-dumpTrace %s requires the CommunityModules (https://github.com/tlaplus/CommunityModules)"
+								+ " on the classpath, but TLC cannot find its module %s.",
+						format.flag, format.communityModule));
+			}
+		}
+	}
+
+	private enum DumpTraceFormat {
+		JSON("json", "_JsonTrace", "_JsonTrace", "_JsonTraceFile", null),
+		TLA("tla", "_TLAPlusCounterExample", "_TLAPlusCounterExample", "_TLAPlusCounterExampleFile", "IOUtils"),
+		TLC("tlc", "_TLCTrace", "_TLCTrace", "_TLCTraceFile", null),
+		TLC_PLAIN("tlcplain", "_TLCTracePlain", "_TLCTrace", "_TLCTraceFile", "IOUtils"),
+		TLC_TE_SPEC("tlcTESpec", "_TLCTESpec", "_TLCTrace", "_TLCTraceFile", "IOUtils"),
+		TLC_ACTION("tlcaction", "_TLCActionTrace", "_TLCTrace", "_TLCTraceFile", "IOUtils"),
+		DOT("dot", "_DotTrace", "_DotTrace", "_DotTraceFile", "GraphViz"),
+		CBOR("cbor", "_CBORTrace", "_CBORTrace", "_CBORTraceFile", "CBOR");
+
+		final String flag;
+		final String module;
+		final String operator;
+		final String constant;
+		// The first CommunityModules module that the format's module imports, or null.
+		final String communityModule;
+
+		DumpTraceFormat(final String flag, final String module, final String operator, final String constant,
+				final String communityModule) {
+			this.flag = flag;
+			this.module = module;
+			this.operator = operator;
+			this.constant = constant;
+			this.communityModule = communityModule;
+		}
+
+		static DumpTraceFormat of(final String flag) {
+			for (final DumpTraceFormat format : values()) {
+				if (format.flag.equalsIgnoreCase(flag)) {
+					return format;
+				}
+			}
+			return null;
+		}
+	}
+
 	private static boolean isBFS() {
 		return TLCGlobals.DFIDMax == -1;
 	}
@@ -1218,10 +1549,11 @@ public class TLC {
 		result.put("osArch", System.getProperty("os.arch"));
 		result.put("jvmVendor", System.getProperty("java.vendor"));
 		result.put("jvmVersion", System.getProperty("java.version"));
-		result.put("jvmArch", tlcRuntime.getArchitecture().name());
+		result.put("jvmArch", tlcRuntime.getArchitecture().toString());
 		result.put("jvmHeapMem", Long.toString(heapMemory));
 		result.put("jvmOffHeapMem", Long.toString(offHeapMemory));
 		result.put("jvmPid", pid == -1 ? "" : String.valueOf(pid));
+		result.put("sched", Boolean.getBoolean(Simulator.class.getName() + ".rl") ? "RL" : "Random");
 		return result;
 	}
 
@@ -1240,7 +1572,7 @@ public class TLC {
 		final String fpSetClassSimpleName = fpSetConfig.getImplementation()
 				.substring(fpSetConfig.getImplementation().lastIndexOf(".") + 1);
 		
-		final String stateQueueClassSimpleName = ModelChecker.getStateQueueName();
+		final String stateQueueClassSimpleName = IStateQueue.getStateQueueName();
 		
 		//  fpSetClassSimpleName and stateQueueClassSimpleName ignored in DFS mode.
 		final Map<String, String> result = new LinkedHashMap<>();
@@ -1252,7 +1584,7 @@ public class TLC {
 		result.put("osArch", System.getProperty("os.arch"));
 		result.put("jvmVendor", System.getProperty("java.vendor"));
 		result.put("jvmVersion", System.getProperty("java.version"));
-		result.put("jvmArch", tlcRuntime.getArchitecture().name());
+		result.put("jvmArch", tlcRuntime.getArchitecture().toString());
 		result.put("jvmHeapMem", Long.toString(heapMemory));
 		result.put("jvmOffHeapMem", Long.toString(offHeapMemory));
 		result.put("seed", Long.toString(RandomEnumerableValues.getSeed()));
@@ -1323,6 +1655,10 @@ public class TLC {
     	this.stateWriter = sw;
     }
 
+	public IStateWriter getStateWriter() {
+		return this.stateWriter;
+	}
+
     /**
      * Print out an error message, with usage hint
      * @param msg, message to print
@@ -1342,10 +1678,10 @@ public class TLC {
         if (!this.welcomePrinted) 
         {
             this.welcomePrinted = true;
-            if (TLCGlobals.getRevision() == null) {
-            	MP.printMessage(EC.TLC_VERSION, TLCGlobals.versionOfTLC);
+            if (TLCGlobals.Version.revision() == null) {
+            	MP.printMessage(EC.TLC_VERSION, TLCGlobals.Version.get());
             } else {
-            	MP.printMessage(EC.TLC_VERSION, TLCGlobals.versionOfTLC + " (rev: " + TLCGlobals.getRevision() + ")");
+            	MP.printMessage(EC.TLC_VERSION, TLCGlobals.Version.get() + " (rev: " + TLCGlobals.Version.revision() + ")");
             }
         }
     }
@@ -1355,7 +1691,7 @@ public class TLC {
 		
 		final Map<String, String> udc = new LinkedHashMap<>();
 		// First indicate the version (to make parsing forward compatible)
-		udc.put("ver", TLCGlobals.getRevisionOrDev());
+		udc.put("ver", TLCGlobals.Version.revisionOrDev());
 
 		// Simulation, DFS or BFS mode.
 		udc.put("mode", mode2String(mode));
@@ -1432,20 +1768,51 @@ public class TLC {
 															+ "file. When -deadlock is specified, config entry is\n"
 															+ "ignored; default behavior is to check for deadlocks",
 														true));
+    	sharedArguments.add(new UsageGenerator.Argument("-postCondition", "mod!oper",
+														"evaluate the given (constant-level) operator oper in the TLA+\n"
+    													+ "module mod at the end of model-checking.", true));
     	sharedArguments.add(new UsageGenerator.Argument("-difftrace",
 														"show only the differences between successive states when\n"
 															+ "printing trace information; defaults to printing\n"
 															+ "full state descriptions", true));
+    	sharedArguments.add(new UsageGenerator.Argument("-dumpTrace", "format file",
+														"in case of a property violation, formats the TLA+ error trace\n"
+    													+ "as the given format and dumps the output to the specified\n"
+														+ "file.  The file is relative to the same directory as the\n"
+														+ "main spec. The formats are \"json\", \"tlc\", \"tla\",\n"
+														+ "\"tlcplain\", \"tlcTESpec\", \"tlcaction\", \"dot\", and \"cbor\".\n"
+														+ "All but \"json\" and \"tlc\" require the CommunityModules\n"
+														+ "(https://github.com/tlaplus/CommunityModules) on the\n"
+														+ "classpath.  To dump to multiple formats, the -dumpTrace\n"
+														+ "parameter may appear multiple times.\n"
+														+ "The git commits 1eb815620 and 386eaa19f show that adding new\n"
+														+ "formats is easy.\n", true));
+    	sharedArguments.add(new UsageGenerator.Argument("-inv", "expr", 
+               "evaluate the given (state-level) TLA+ formula expr as an invariant", true));
+    	sharedArguments.add(new UsageGenerator.Argument("-invlevel", "n", 
+				"with n \\in Nat, evaluate the invariant TLCGet(\"level\") < n,\n"
+				+ "where TLCGet(\"level\") represents the distance of the current\n"
+				+ "state to some initial state. In other words, TLC will print the\n"
+				+ "first trace it encounters with length n. After that, TLC will\n"
+				+ "stop, unless the '-continue' parameter is specified.",
+				true));
     	sharedArguments.add(new UsageGenerator.Argument("-debug",
 														"print various debugging information - not for production use\n",
 														true));
-    	sharedArguments.add(new UsageGenerator.Argument("-dump", "file",
-    													"dump all states into the specified file; this parameter takes\n"
-    														+ "optional parameters for dot graph generation. Specifying\n"
-    														+ "'dot' allows further options, comma delimited, of zero\n"
-    														+ "or more of 'actionlabels', 'colorize', 'snapshot' to be\n"
-    														+ "specified before the '.dot'-suffixed filename", true,
-    													"dot actionlabels,colorize,snapshot"));
+        sharedArguments.add(new UsageGenerator.Argument("-dump", "format file",
+                                                        "dump all states into the specified file.\n"
+    													+ "The format parameter can be omitted, or it can be a comma-separated\n"
+    														+ "list beginning with 'dot' that may also contain a subset of\n"
+    														+ "the items 'colorize', 'actionlabels', and 'constrained'. If format is\n"
+    														+ "omitted, TLC writes a list of all reachable states, described by TLA+\n"
+                                                            + "formulas, on file. Otherwise, TLC writes the state graph in dot format,\n"
+                                                            + "the input format of the GraphViz program for displaying graphs. \n"
+                                                            + "The parameter 'colorize' indicates that state transitions should be \n"
+                                                            + "colored according to the action generating the transition,  \n"
+                                                            + "and 'actionlabels' indicates that they should be labeled with \n"
+    														+ "the name of the action. The parameter 'constrained' causes TLC to include\n"
+    														+ "states in the dot file that are excluded from the model via a state or\n"
+    														+ "action constraint.", true));
     	sharedArguments.add(new UsageGenerator.Argument("-fp", "N",
     													"use the Nth irreducible polynomial from the list stored\n"
     														+ "in the class FP64", true));
@@ -1470,6 +1837,12 @@ public class TLC {
 														"control if gzip is applied to value input/output streams;\n"
 															+ "defaults to 'off'", true));
     	sharedArguments.add(new UsageGenerator.Argument("-h", "display these help instructions", true));
+    	sharedArguments.add(new UsageGenerator.Argument("-loadTrace", "format file",
+														"load a trace from the specified file in the given format\n"
+    													+ "to use as a constraint. The file is relative to the same\n"
+														+ "directory as the main spec. At the time of writing, TLC\n"
+														+ "supports the \"tlc\" and the \"json\" formats.\n"
+														+ "Note: -loadTrace is not supported in simulation mode.\n", true));
     	sharedArguments.add(new UsageGenerator.Argument("-maxSetSize", "num",
 														"the size of the largest set which TLC will enumerate; defaults\n"
 															+ "to 1000000 (10^6)", true));
@@ -1478,6 +1851,18 @@ public class TLC {
 															+ "SPEC-directory/states if not specified", true));
     	sharedArguments.add(new UsageGenerator.Argument("-nowarning",
 														"disable all warnings; defaults to reporting warnings", true));
+    	sharedArguments.add(new UsageGenerator.Argument("-suppressMessages", "codes",
+														"suppress specific messages; comma-separated list of\n"
+															+ "message codes; cannot be combined with -nowarning\n"
+															+ "SANY message codes can be found in https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tla2sany/semantic/ErrorCode.java#L38\n"
+															+ "TLC message codes can be found in https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tlc2/output/EC.java#L19",
+														true));
+    	sharedArguments.add(new UsageGenerator.Argument("-messagesAsErrors", "codes",
+														"treat specific messages as errors; comma-separated list of\n"
+															+ "message codes\n"
+														    + "SANY message codes can be found in https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tla2sany/semantic/ErrorCode.java#L38\n"
+														    + "TLC message codes can be found in https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tlc2/output/EC.java#L19",
+														true));
     	sharedArguments.add(new UsageGenerator.Argument("-recover", "id",
 														"recover from the checkpoint with the specified id", true));
     	sharedArguments.add(new UsageGenerator.Argument("-terse",
@@ -1540,8 +1925,9 @@ public class TLC {
 														"adjust the seed for random simulation; defaults to 0", true));
     	simulateVariant.add(new UsageGenerator.Argument("-simulate", null,
 													  	"run in simulation mode; optional parameters may be specified\n"
-	    													+ "comma delimited: 'num=X' where X is the maximum number of\n"
-	    													+ "total traces to generate and/or 'file=Y' where Y is the\n"
+	    													+ "comma delimited: 'num=X' where X is the number of traces\n"
+	    													+ "each worker generates (X times the number of workers\n"
+	    													+ "in total) and/or 'file=Y' where Y is the\n"
 	    													+ "absolute-pathed prefix for trace file modules to be written\n"
 	    													+ "by the simulation workers; for example Y='/a/b/c/tr' would\n"
 	    													+ "produce, e.g, '/a/b/c/tr_1_15'", false,
@@ -1562,8 +1948,10 @@ public class TLC {
 					+ "duplicate operator definitions, this is likely due to the 'monolith' specification\n"
 					+ "creation. Try re-running TLC adding the 'nomonolith' option to the '-generateSpecTE'\n"
 					+ "parameter.");
+        tips.add("When using more than one worker, the reported depth might differ across runs. For small models, "
+                    + "use a single worker. For large models, the diameter will almost always appear deterministic.");
     	
-    	UsageGenerator.displayUsage(ToolIO.out, "TLC", TLCGlobals.versionOfTLC,
+    	UsageGenerator.displayUsage(ToolIO.out, "TLC", TLCGlobals.Version.get(),
     								"provides model checking and simulation of TLA+ specifications",
     								Messages.getString("TLCDescription"),
     								commandVariants, tips, ' ');

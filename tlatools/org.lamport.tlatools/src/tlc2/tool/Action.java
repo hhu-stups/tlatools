@@ -4,7 +4,15 @@
 package tlc2.tool;
 
 import java.io.Serializable;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.StringJoiner;
+import java.util.stream.Collector;
+import java.util.stream.Collectors;
 
+import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.st.Location;
@@ -12,12 +20,21 @@ import tla2sany.st.SyntaxTreeConstants;
 import tla2sany.st.TreeNode;
 import tlc2.tool.coverage.CostModel;
 import tlc2.util.Context;
+import tlc2.value.impl.Value;
 import util.UniqueString;
 
-public final class Action implements ToolGlobals, Serializable {
+public class Action implements ToolGlobals, Serializable {
+
+	// If S # {} join the the elements in S by "," and nest the output in ( and ).
+	// Equals the empty string if S = {}.
+	// Example: (a, b, 42, fizzbuzz)
+	private static final Collector<CharSequence, StringJoiner, String> PARAMETER_LIST = Collector.of(
+			() -> new StringJoiner(",", "(", ")").setEmptyValue(""), StringJoiner::add, StringJoiner::merge,
+			StringJoiner::toString);
+	
 	private static final UniqueString UNNAMED_ACTION = UniqueString.uniqueStringOf("UnnamedAction");
 
-	public static final Action UNKNOWN = new Action(SemanticNode.nullSN, Context.Empty, UNNAMED_ACTION, false);
+	public static final Action UNKNOWN = new Action(SemanticNode.nullSN, Context.Empty, UNNAMED_ACTION, false, false);
 
   /* A TLA+ action.   */
 
@@ -28,6 +45,12 @@ public final class Action implements ToolGlobals, Serializable {
   private OpDefNode opDef = null;
   private int id;
   private final boolean isInitPred;
+  private final boolean isInternal;
+  // This map provides a generic and reusable solution to addresses the recurring
+  // need to associate metadata with an action instance. The memory overhead from
+  // using a Map is considered acceptable, as the total number of action instances
+  // rarely exceeds 1000.
+  private final Map<Object, Object> auxiliary = new HashMap<>();
   public CostModel cm = CostModel.DO_NOT_RECORD;
 
   /* Constructors */
@@ -36,25 +59,38 @@ public final class Action implements ToolGlobals, Serializable {
   }
   
   public Action(SemanticNode pred, Context con, boolean isInitPred) {
-	  this(pred, con, UNNAMED_ACTION, isInitPred);
+	  this(pred, con, UNNAMED_ACTION, isInitPred, false);
   }
 
-  private Action(SemanticNode pred, Context con, UniqueString actionName, boolean isInitPred) {
+  public Action(SemanticNode pred, Context con, String actionName) {
+	  this(pred, con, UniqueString.of(actionName), false, false);
+  }
+
+  protected Action(SemanticNode pred, Context con, UniqueString actionName, boolean isInitPred, final boolean isInternal) {
 	  this.pred = pred;
 	  this.con = con;
 	  this.actionName = actionName;
 	  this.isInitPred = isInitPred;
+	  this.isInternal = isInternal;
   }
 
   public Action(SemanticNode pred, Context con, OpDefNode opDef) {
-	  this(pred, con, opDef, false);
+	  this(pred, con, opDef, false, false);
   }
 
-  public Action(SemanticNode pred, Context con, OpDefNode opDef, boolean isInitPred) {
-	  this(pred, con, opDef != null ? opDef.getName() : UNNAMED_ACTION, isInitPred);
+  public Action(ITool t, SemanticNode pred, Context con, OpDefNode opDef) {
+	  this(t, pred, con, opDef, false, false);
+  }
+
+  public Action(SemanticNode pred, Context con, OpDefNode opDef, boolean isInitPred, final boolean isInternal) {
+	  this(pred, con, opDef != null ? opDef.getName() : UNNAMED_ACTION, isInitPred, isInternal);
 	  // opDef null when action not declared, i.e. Spec == x = 0 /\ ...
 	  // See test64 and test64a and others.
 	  this.opDef = opDef;
+  }
+
+  public Action(ITool t, SemanticNode pred, Context con, OpDefNode opDef, boolean isInitPred, final boolean isInternal) {
+	  this(pred, con, opDef, isInitPred, isInternal);
   }
 
 /* Returns a string representation of this action.  */
@@ -72,7 +108,11 @@ public final class Action implements ToolGlobals, Serializable {
   }
   
   public final String getLocation(final String actionName) {
-      return "<" + actionName + " " +  pred.getLocation() + ">";
+	return String.format("<%s%s %s>", actionName,
+			Arrays.stream(opDef != null ? opDef.getParams() : new FormalParamNode[0]).map(p -> con.lookup(p))
+					.filter(o -> o != null).map(Object::toString)
+					.collect(PARAMETER_LIST),
+			pred.getLocation());
   }
   
   public final boolean isNamed() {
@@ -86,7 +126,7 @@ public final class Action implements ToolGlobals, Serializable {
 	  return actionName;
   }
   
-	public final String getNameOfDefault() {
+	public String getNameOfDefault() {
 		if (isNamed()) {
 			return getName().toString();
 		}
@@ -94,6 +134,10 @@ public final class Action implements ToolGlobals, Serializable {
 		// the string representation of the action (which has information
 		// about line, column etc).
 		return toString();
+	}
+
+	public SemanticNode getPred() {
+		return pred;
 	}
   
 	/**
@@ -130,6 +174,22 @@ public final class Action implements ToolGlobals, Serializable {
 	public final Location getDefinition() {
 	   return pred.getLocation();
 	}
+	
+	/**
+	 * The order of iteration is the order in which keys were inserted into the map,
+	 * i.e., the order of the action's parameters.
+	 */
+	public final Map<UniqueString, Value> getParameters() {
+		return Arrays.stream(opDef != null ? opDef.getParams() : new FormalParamNode[0])
+				.filter(p -> con.lookup(p) instanceof Value)
+				.collect(Collectors.toMap(FormalParamNode::getName, p -> (Value) con.lookup(p),
+						(existing, replacement) -> existing, LinkedHashMap::new));
+    }
+
+	public final String getInvocationSignature() {
+		return String.format("%s%s", actionName,
+				getParameters().values().stream().map(Object::toString).collect(PARAMETER_LIST));
+	}
 
 	public void setId(int id) {
 		this.id = id;
@@ -140,5 +200,13 @@ public final class Action implements ToolGlobals, Serializable {
 	
 	public final boolean isInitPredicate() {
 		return isInitPred;
+	}
+
+	public boolean isInternal() {
+		return isInternal;
+	}
+
+	public Map<Object, Object> getAuxiliary() {
+		return auxiliary;
 	}
 }

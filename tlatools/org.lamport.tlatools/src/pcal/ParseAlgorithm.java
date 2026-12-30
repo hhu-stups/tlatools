@@ -106,6 +106,7 @@
 ***************************************************************************/
 package pcal;
 
+import java.util.Arrays;
 import java.util.Hashtable;
 import java.util.Vector;
 
@@ -337,7 +338,7 @@ public class ParseAlgorithm
        if (PeekAtAlgToken(1).equals("define"))
          { MustGobbleThis("define") ;
            if (cSyntax) {GobbleThis("{") ;} ;
-           defs = GetExpr() ;
+           defs = GetDefineExpr() ;
            if (pSyntax) 
              { GobbleThis("end") ;
                GobbleThis("define") ; }
@@ -842,7 +843,8 @@ public class ParseAlgorithm
        pv.col  = lastTokCol ;
        pv.line = lastTokLine ;
        if (   PeekAtAlgToken(1).equals("=")
-           || PeekAtAlgToken(1).equals("\\in"))
+           || PeekAtAlgToken(1).equals("\\in")
+           || PeekAtAlgToken(1).equals("∈"))
          { pv.isEq = GobbleEqualOrIf() ;
            pv.val = GetExpr() ; 
            endLoc = pv.val.getOrigin().getEnd() ;
@@ -861,6 +863,21 @@ public class ParseAlgorithm
      }
 
    public static TLAExpr GetExpr() throws ParseAlgorithmException
+     { return getExprInternal(false) ;
+     }
+
+   /************************************************************************
+   * Like GetExpr, but used to read the body of a PlusCal `define' block.  *
+   * In a `define' block, top-level commas (i.e. commas at paren-depth 0)  *
+   * are part of the contained TLA+ unit-level constructs - in particular  *
+   * the WITH clause of an INSTANCE statement - and must not terminate the *
+   * expression.  See GitHub issue tlaplus/tlaplus#136.                    *
+   ************************************************************************/
+   public static TLAExpr GetDefineExpr() throws ParseAlgorithmException
+     { return getExprInternal(true) ;
+     }
+
+   private static TLAExpr getExprInternal(boolean defineBlock) throws ParseAlgorithmException
      { if (LATsize != 0)
          {PcalDebug.ReportBug(
                "ParseAlgorithm: GetExpr called after lookahead");
@@ -868,7 +885,8 @@ public class ParseAlgorithm
         TLAExpr result;
         try
         {
-            result = Tokenize.TokenizeExpr(charReader);
+            result = defineBlock ? Tokenize.TokenizeDefineBlock(charReader)
+                                 : Tokenize.TokenizeExpr(charReader);
         } catch (TokenizerException e)
         {
             throw new ParseAlgorithmException(e.getMessage());
@@ -1415,7 +1433,7 @@ public class ParseAlgorithm
          ******************************************************************/
        result.ass = new Vector() ;
        result.ass.addElement(GetSingleAssign()) ;
-       while (PeekAtAlgToken(1).equals("||"))
+       while (PeekAtAlgToken(1).equals("||") || PeekAtAlgToken(1).equals("‖"))
          { String throwAway = GetAlgToken() ;
            try {
            result.ass.addElement(GetSingleAssign()) ;
@@ -1440,7 +1458,7 @@ public class ParseAlgorithm
          * PeekAtAlgToken(1), so LAT[0] contains the next token.           *
          ******************************************************************/
        result.lhs = GetLhs() ;
-       GobbleThis(":=") ; 
+       GobbleThis(":=", "≔") ; 
        result.rhs = GetExpr() ;
        if (result.rhs.tokens.size() == 0)
          { ParsingError("Empty right-hand side of assignment at ") ;} ;
@@ -2200,7 +2218,7 @@ public class ParseAlgorithm
      /**********************************************************************
      * Returns S \cup T.                                                   *
      **********************************************************************/
-     { Vector result = (Vector) S.clone() ;
+     { Vector result = new Vector<>(S);
        int i = 0 ;
        while (i < T.size())
          { String str = (String) T.elementAt(i) ;
@@ -3416,10 +3434,10 @@ public class ParseAlgorithm
        return ;
      }
 
-   public static void GobbleThis(String str) throws ParseAlgorithmException
+   public static void GobbleThis(String str, String... alternate) throws ParseAlgorithmException
      { /********************************************************************
-       * If the next token is not str, then report an error.  Otherwise,   *
-       * just move past the token.  However, if str is a semicolon and     *
+       * If the next token is not str or in alternate, then report error.  *
+       * Else just move past the token. However, if str is a semicolon and *
        * the next token indicates that the input is missing an obviously   *
        * unnecessary semicolon, then don't report an error--for example,   *
        * if the next token is "end".  If the missing semicolon should      *
@@ -3486,7 +3504,7 @@ public class ParseAlgorithm
              };                   
          } ;
        String tok = GetAlgToken(); 
-       if (! tok.equals(str) )
+       if (! tok.equals(str) && ! Arrays.stream(alternate).anyMatch(tok::equals) )
          { ParsingError("Expected \"" + str + "\" but found \""
                             + tok + "\"") ; } ;
      }
@@ -3511,7 +3529,7 @@ public class ParseAlgorithm
      { String tok = GetAlgToken() ;
        if (tok.equals("="))
          { return true ; } ;
-       if (tok.equals("\\in"))
+       if (tok.equals("\\in") || tok.equals("∈"))
          { return false ; }
        ParsingError("Expected \"=\" or \"\\in\"  but found \""
                                  + tok + "\"") ; 

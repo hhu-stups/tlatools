@@ -1,12 +1,18 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 13:33:44 PST by lamport
 //      modified on Fri Jan  4 00:30:06 PST 2002 by yuanyu
 
 package tlc2.tool.liveness;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import tlc2.output.EC;
 import tlc2.output.MP;
@@ -25,8 +31,10 @@ import tlc2.util.SetOfStates;
 import tlc2.util.Vect;
 import tlc2.util.statistics.DummyBucketStatistics;
 import tlc2.util.statistics.IBucketStatistics;
+import tlc2.value.impl.CounterExample;
 
 public class LiveCheck1 implements ILiveCheck {
+	private final AtomicBoolean errorFound;
 	/**
 	 * Implementation of liveness checking based on MP book.
 	 */
@@ -73,9 +81,14 @@ public class LiveCheck1 implements ILiveCheck {
 	private BEGraphNode initNode = null;
 
 	public LiveCheck1(ITool tool) {
+		this(tool, new AtomicBoolean(false), false);
+	}
+
+	public LiveCheck1(ITool tool, final AtomicBoolean errorFound, final boolean silent) {
 		myTool = tool;
-		solutions = Liveness.processLiveness(myTool);
+		solutions = Liveness.processLiveness(myTool, silent);
 		bgraphs = new BEGraph[0];
+		this.errorFound = errorFound;
 	}
 
 	public void init(ITool tool, Action[] acts, String mdir) {
@@ -137,7 +150,7 @@ public class LiveCheck1 implements ILiveCheck {
 				BEGraphNode destNode = (BEGraphNode) allNodes.get(destFP);
 				if (destNode == null) {
 					destNode = new BEGraphNode(destFP);
-					destNode.setCheckState(os.checkState(tool, srcState));
+					destNode.setCheckState(os.checkState(tool, destState));
 					destNode.addTransition(destNode, slen, alen, os.checkAction(tool, destState, destState));
 					srcNode.addTransition(destNode, slen, alen, os.checkAction(tool, srcState, destState));
 					allNodes.put(destFP, destNode);
@@ -509,9 +522,7 @@ public class LiveCheck1 implements ILiveCheck {
 	}
 
 	/* Print out the error state trace. */
-	void printErrorTrace(final BEGraphNode node) throws IOException {
-		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED);
-		MP.printError(EC.TLC_COUNTER_EXAMPLE);
+	CounterExample printErrorTrace(final BEGraphNode node) throws IOException {
 		// First, find a "bad" cycle from the "bad" scc.
 		ObjectStack cycleStack = new MemObjectStack(metadir, "cyclestack");
 		int slen = currentOOS.getCheckState().length;
@@ -624,43 +635,42 @@ public class LiveCheck1 implements ILiveCheck {
 		if (cycleStack.size() == 0) {
 			cycleStack.push(curNode);
 		}
-
-		// Now, print the error trace. We first construct the prefix that
+		
+		final Resolver r = stateTrace != null && !stateTrace.isEmpty() ? new StateTraceResolver() : new Resolver();
+		
+		// Construct the error trace. We first construct the prefix that
 		// led to the bad cycle. The nodes on prefix and cycleStack then
-		// form the complete counter example.
+		// form the complete counter example. Printing is deferred until
+		// the full lasso is available for post-hoc property attribution.
 		int stateNum = 0;
 		BEGraphNode[] prefix = BEGraph.getPath(initNode, node);
 		TLCStateInfo[] states = new TLCStateInfo[prefix.length];
+		final List<TLCStateInfo> trace = new ArrayList<>(states.length);
 
 		// Recover the initial state:
 		long fp = prefix[0].stateFP;
-		TLCStateInfo sinfo = myTool.getState(fp);
-		if (sinfo == null) {
-			throw new EvalException(EC.TLC_FAILED_TO_RECOVER_INIT);
-		}
+		TLCStateInfo sinfo = r.getState(fp, stateNum);
 		states[stateNum++] = sinfo;
 
 		// Recover the successor states:
 		for (int i = 1; i < states.length; i++) {
 			long fp1 = prefix[i].stateFP;
 			if (fp1 != fp) {
-				sinfo = myTool.getState(fp1, sinfo.state);
-				if (sinfo == null) {
-					throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
-				}
+				sinfo = r.getState(fp1, sinfo.state, stateNum);
 				states[stateNum++] = sinfo;
 			}
 			fp = fp1;
 		}
 
-		// Print the prefix:
+		// Process the prefix through evalAlias and collect for deferred printing:
 		TLCState cycleState = null;
 		for (int i = 0; i < stateNum; i++) {
-			StatePrinter.printInvariantViolationStateTraceState(states[i], cycleState, i + 1);
+			sinfo = myTool.getDebugger().evalAlias(states[i], cycleState);
+			trace.add(sinfo);
 			cycleState = states[i].state;
 		}
 
-		// Print the cycle:
+		// Construct the cycle:
 		TLCState lastState = cycleState;
 		int cyclePos = stateNum;
 		long[] fps = new long[cycleStack.size()];
@@ -672,23 +682,37 @@ public class LiveCheck1 implements ILiveCheck {
 		sinfo = states[stateNum - 1];
 		for (int i = 1; i < fps.length; i++) {
 			if (fps[i] != fps[i - 1]) {
-				sinfo = myTool.getState(fps[i], sinfo.state);
-				if (sinfo == null) {
-					throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
-				}
-				StatePrinter.printInvariantViolationStateTraceState(sinfo, lastState, ++stateNum);
+				sinfo = r.getState(fps[i], sinfo.state, stateNum++);
+				sinfo = myTool.getDebugger().evalAlias(sinfo, lastState);
+				trace.add(sinfo);
 				lastState = sinfo.state;
 			}
 		}
+
+		// The full lasso is now available. Perform post-hoc property
+		// attribution to determine which property/properties are violated.
+		final Set<String> violated = Liveness.findViolatedProperties(myTool,
+				trace.stream().map(s -> s.getOriginalState()).collect(Collectors.toList()), cyclePos - 1);
+		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, violated.toArray(String[]::new));
+		MP.printError(EC.TLC_COUNTER_EXAMPLE);
+
+		// Print all trace states (prefix + cycle).
+		for (int i = 0; i < trace.size(); i++) {
+			StatePrinter.printInvariantViolationStateTraceState(trace.get(i),
+					StatePrinter.getPreviousState(trace.get(i), i == 0 ? null : trace.get(i - 1)), i + 1);
+		}
+
 		if (node.stateFP == lastState.fingerPrint()) {
 			StatePrinter.printStutteringState(stateNum);
+			return new CounterExample(trace, stateNum);
 		} else {
-			sinfo = myTool.getState(cycleState.fingerPrint(), sinfo);
+			sinfo = r.getState(cycleState.fingerPrint(), sinfo, stateNum);
 			// The print stmts below claim there is a cycle, thus assert that
 			// there is indeed one. Index-based lookup into states array is
 			// reduced by one because cyclePos is human-readable.
 			assert cycleState.equals(sinfo.state);
 			StatePrinter.printBackToState(sinfo, cyclePos);
+			return new CounterExample(trace, sinfo.getAction(), cyclePos);
 		}
 	}
 
@@ -765,17 +789,15 @@ public class LiveCheck1 implements ILiveCheck {
 		}
 		// This component must contain a counter-example because all three
 		// conditions are satisfied. So, print a counter-example!
-		try {
-			printErrorTrace(node);
-		} catch (IOException e) {
-			MP.printError(EC.GENERAL, "printing an error trace", e); // LL
-			// changed
-			// call
-			// 7
-			// April
-			// 2012
+		if (errorFound.compareAndSet(false, true)) {
+			try {
+				throw new LiveCounterExampleException(EC.TLC_TEMPORAL_PROPERTY_VIOLATED,
+						"LiveCheck: Found error trace.", printErrorTrace(node));
+			} catch (IOException e) {
+				MP.printError(EC.GENERAL, "printing an error trace", e);
+			}
+			throw new LiveException(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "LiveCheck: Found error trace.");
 		}
-		throw new LiveException(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "LiveCheck: Found error trace.");
 	}
 
 	/**
@@ -983,6 +1005,11 @@ public class LiveCheck1 implements ILiveCheck {
 		// Intentional no op - LiveCheck1 has no disk files.
 	}
 
+	@Override
+	public void flushWritesToDiskFiles() {
+		// Intentional no op - LiveCheck1 has no disk files.
+	}
+
 	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#calculateInDegreeDiskGraphs(tlc2.util.statistics.IBucketStatistics)
 	 */
@@ -996,5 +1023,52 @@ public class LiveCheck1 implements ILiveCheck {
 	public IBucketStatistics calculateOutDegreeDiskGraphs(IBucketStatistics aGraphStats) throws IOException {
 		return new DummyBucketStatistics();
 	}
+	
+	private class Resolver {
 
+		public TLCStateInfo getState(final long fp, final int stateNum) {
+			final TLCStateInfo sinfo = myTool.getState(fp);
+			if (sinfo == null) {
+				throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
+			}
+			return sinfo;
+		}
+
+		public TLCStateInfo getState(long fp, TLCState predecessor, final int stateNum) {
+			final TLCStateInfo sinfo = myTool.getState(fp, predecessor);
+			if (sinfo == null) {
+				throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
+			}
+			return sinfo;
+		}
+
+		public TLCStateInfo getState(long fp, TLCStateInfo predecessor, final int stateNum) {
+			final TLCStateInfo sinfo = myTool.getState(fp, predecessor);
+			if (sinfo == null) {
+				throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
+			}
+			return sinfo;
+		}
+	}
+
+	private final class StateTraceResolver extends Resolver {
+
+		@Override
+		public TLCStateInfo getState(final long fp, final int stateNum) {
+			final TLCState s = stateTrace.elementAt(stateNum);
+			assert fp == s.fingerPrint();
+			assert stateNum + 1 == s.getLevel();
+			return new TLCStateInfo(s);
+		}
+
+		@Override
+		public TLCStateInfo getState(long fp, TLCState predecessor, final int stateNum) {
+			return getState(fp, stateNum);
+		}
+
+		@Override
+		public TLCStateInfo getState(long fp, TLCStateInfo predecessor, final int stateNum) {
+			return getState(fp, stateNum);
+		}
+	}
 }

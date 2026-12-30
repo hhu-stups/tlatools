@@ -28,6 +28,7 @@ package tlc2.debug;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -39,6 +40,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.eclipse.lsp4j.debug.Breakpoint;
+import org.eclipse.lsp4j.debug.EvaluateArguments;
+import org.eclipse.lsp4j.debug.EvaluateArgumentsContext;
 import org.eclipse.lsp4j.debug.EvaluateResponse;
 import org.eclipse.lsp4j.debug.SetBreakpointsArguments;
 import org.eclipse.lsp4j.debug.StackFrame;
@@ -75,7 +79,7 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		assertEquals(1, stackFrames.length);
 		assertTLCFrame(stackFrames[0], 11, 11, RM);
 		// prefix depends on where the tests execute.
-		assertTrue(stackFrames[0].getSource().getPath().endsWith("test-model/EWD998/EWD998Chan.tla"));
+		assertTrue(stackFrames[0].getSource().getPath().replace('\\', '/').endsWith("test-model/EWD998/EWD998Chan.tla"));
 		stackFrames = debugger.stepIn();
 		assertEquals(2, stackFrames.length);
 		assertTLCFrame(stackFrames[1], 11, 11, RM);
@@ -84,7 +88,21 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		// Check constant context of ASSUME.
 		TLCStackFrame stackFrame = (TLCStackFrame) stackFrames[1];
 		Variable[] constants = stackFrame.getConstants();
-		assertEquals(2, constants.length);
+		assertEquals(3, constants.length);
+		
+		// Check Watch expressions
+		assertEquals(new EvaluateResponse(), stackFrame.evaluate((String) null));
+		assertEquals("Syntax error while parsing breakpoint expression \\\"Does not exist\\\"", stackFrame.evaluate("Does not exist").getResult());
+		
+		assertEquals(
+				"In evaluation, the identifier counter is either undefined or not an operator.\\nline 43, col 6 to line 43, col 12 of module EWD998Chan",
+				stackFrame.evaluate("Init").getResult());
+		assertEquals(
+				"In evaluation, the identifier inbox is either undefined or not an operator.\\nline 53, col 22 to line 53, col 26 of module EWD998Chan",
+				stackFrame.evaluate("InitiateProbe").getResult());
+		assertEquals(
+				"In evaluation, the identifier inbox is either undefined or not an operator.\\nline 53, col 22 to line 53, col 26 of module EWD998Chan",
+				stackFrame.evaluate("System").getResult());
 		
 		// High-level spec constants (expected to be ordered lexicographically)
 		Variable[] consts = stackFrame.getVariables(constants[0].getVariablesReference());
@@ -132,7 +150,7 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		
 		assertEquals("Message", consts[2].getName());
 		assertEquals("SetCupValue: a set of the form S \\cup T", consts[2].getType());
-		assertEquals("[color: {\"white\", \"black\"}, type: {\"tok\"}, q: Int] \\cup {[type |-> \"pl\"]}", consts[2].getValue());
+		assertEquals("([color: {\"white\", \"black\"}, type: {\"tok\"}, q: Int]) \\cup ({[type |-> \"pl\"]})", consts[2].getValue());
 		
 		assertEquals("N", consts[3].getName());
 		assertEquals(IntValue.ValZero.getTypeString(), consts[3].getType());
@@ -145,8 +163,38 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		assertEquals("TokenMsg", consts[5].getName());
 		assertEquals("SetOfRcdsValue: a set of the form [d1 : S1, ... , dN : SN]", consts[5].getType());
 		assertEquals("[color: {\"white\", \"black\"}, type: {\"tok\"}, q: Int]", consts[5].getValue());
+
+		debugger.replaceAllBreakpointsWith(RM, 12);
+		stackFrames = debugger.continue_();
+		EvaluateArguments ea = new EvaluateArguments();
+		ea.setContext(EvaluateArgumentsContext.REPL);
+		ea.setExpression("x+1"); // x is a LET def
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("3", debugger.evaluate(ea).get().getResult());
+
+		debugger.replaceAllBreakpointsWith(UTILS, 13);
+		stackFrames = debugger.continue_();
+		ea.setFrameId(stackFrames[0].getId());
+		ea.setExpression("i");
+		assertEquals("2", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("op(6,7)");
+		assertEquals("13", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("reduced");
+		assertEquals("(0 :> 0 @@ 1 :> 1 @@ 2 :> 3)", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("reduced[i-1]");
+		assertEquals("1", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("fun");
+		assertEquals("(0 :> 0 @@ 1 :> 1 @@ 2 :> 2)", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("fun[i]");
+		assertEquals("2", debugger.evaluate(ea).get().getResult());
+		ea.setExpression("op(reduced[i - 1], fun[i])");
+		assertEquals("3", debugger.evaluate(ea).get().getResult());
 		
-		
+		stackFrames = debugger.stepIn(); // advance to the LAMBDA expression frame.
+		ea.setExpression("<<b, a>>");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("<<2, 1>>", debugger.evaluate(ea).get().getResult());
+
 		// *********************************************************** //
 		
 		// Assert breakpoints are correctly verified, which indicates to users where
@@ -165,6 +213,16 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		});
 
 		assertTrue(debugger.replaceAllBreakpointsWith(RM, 102)[0].isVerified());
+		assertTrue(debugger.replaceAllBreakpointsWith(RM, 102, "")[0].isVerified());
+		Breakpoint breakpoint = debugger.replaceAllBreakpointsWith(RM, 102, "garbled input not parsable")[0];
+		assertFalse(breakpoint.isVerified());
+		assertEquals("Syntax error while parsing breakpoint expression \"garbled input not parsable\"",
+				breakpoint.getMessage());
+		breakpoint = debugger.replaceAllBreakpointsWith(RM, 102, "LET T == INSTANCE DoesNotExist IN T!YOLO")[0];
+		assertFalse(breakpoint.isVerified());
+		assertEquals("line 103, col 0 to line 102, col 1 of module EWD998Chan\n"
+				+ "\nSemantic error while parsing breakpoint expression \"LET T == INSTANCE DoesNotExist IN T!YOLO\"",
+				breakpoint.getMessage());
 		assertFalse(debugger.replaceAllBreakpointsWith(RM, 103)[0].isVerified());
 		assertTrue(debugger.replaceAllBreakpointsWith(RM, 104)[0].isVerified());
 		assertFalse(debugger.replaceAllBreakpointsWith(RM, 105)[0].isVerified());
@@ -179,15 +237,17 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		stackFrames = debugger.continue_();
 		assertTLCStateFrame(stackFrames[0], 49, 49, RM, vars[1]);
 		
-		// Debug an operator that is evaluated as part of the refinement mapping and know to
+		// Debug an operator that is evaluated as part of the refinement mapping and known to
 		// consist of a bunch of LazyValues.  LazyValues are tricky because the debugger
 		// unlazies them, which has to be ignored by DebugTool.  Otherwise, the debugger
 		// debugs itself and deadlocks.
 		debugger.replaceAllBreakpointsWith(UTILS, 13);
 		stackFrames = debugger.continue_();
 		
-		int i = 17;
+		int i = 19;
 		assertEquals(i, stackFrames.length);
+		i--;
+		assertTLCFrame(stackFrames[--i], 43, 49, RM);
 		assertTLCStateFrame(stackFrames[--i], 43, 49, RM, vars);
 		assertTLCStateFrame(stackFrames[--i], 43, 43, RM, vars);
 		assertTLCStateFrame(stackFrames[--i], 44, 46, RM, vars[0], vars[1], vars[3]);
@@ -225,6 +285,18 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		allVariables.put("i", "2");
 		assertTLCStateFrame(stackFrames[--i], 12, 13, UTILS, allVariables);
 		assertTLCStateFrame(stackFrames[--i], 13, 13, UTILS, allVariables);
+		
+		// *********************************************************** //
+		
+		debugger.replaceAllBreakpointsWith(RM, 63);
+		stackFrames = debugger.continue_();
+		assertTLCActionFrame(stackFrames[0], 63, 67, RM, Context.Empty.cons(null, IntValue.ValOne), vars[0], vars[1],
+				vars[2], vars[3]);
+		ea = new EvaluateArguments();
+		ea.setContext(EvaluateArgumentsContext.REPL);
+		ea.setExpression("j");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("1", debugger.evaluate(ea).get().getResult());
 		
 		// 88888888888888888888888 Check Stack Variables 888888888888888888888888 //
 		
@@ -269,29 +341,29 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		// Step through the evaluation of a mildly complex expression. 
 		debugger.replaceAllBreakpointsWith(RM, 119);
 		stackFrames = debugger.continue_();
-		assertEquals(9, stackFrames.length);
+		assertEquals(10, stackFrames.length);
 		Context context = Context.Empty.cons(null, IntValue.ValOne).cons(null, IntValue.ValOne).cons(null, IntValue.ValOne);
 		assertTLCActionFrame(stackFrames[0], 119, 119, RM, context, vars[3]);
 
 		stackFrames = debugger.stepIn();
-		assertEquals(10, stackFrames.length);
+		assertEquals(11, stackFrames.length);
 		assertTLCActionFrame(stackFrames[0], 119, 119, RM, context, vars[3]);
 
 		stackFrames = debugger.stepIn(3);
-		assertEquals(11, stackFrames.length);
+		assertEquals(12, stackFrames.length);
 		Set<Variable> variables = new HashSet<>();
 		variables.add(createVariable("i","1",IntValue.ValZero.getTypeString()));
 		variables.add(createVariable("j","1",IntValue.ValZero.getTypeString()));
 		variables.add(createVariable("@","<<[type |-> \"pl\"]>>",TupleValue.EmptyTuple.getTypeString()));
-		variables.add(createVariable("s","<<[type |-> \"pl\"]>>",TupleValue.EmptyTuple.getTypeString()));
 		assertTLCActionFrame(stackFrames[0], 119, 44, 119, 57, RM, variables, vars[3]);
 
 		stackFrames = debugger.stepIn();
-		assertEquals(12, stackFrames.length);
+		assertEquals(13, stackFrames.length);
+		variables.add(createVariable("s","<<[type |-> \"pl\"]>>",TupleValue.EmptyTuple.getTypeString()));
 		assertTLCActionFrame(stackFrames[0], 29, 29, UTILS, variables, vars[3]);
 
 		stackFrames = debugger.stepIn(13);
-		assertEquals(10, stackFrames.length);
+		assertEquals(11, stackFrames.length);
 		variables = new HashSet<>();
 		variables.add(createVariable("i","1",IntValue.ValZero.getTypeString()));
 		variables.add(createVariable("j","1",IntValue.ValZero.getTypeString()));
@@ -300,13 +372,13 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		// 8888888888888888888 Invariant TypeOK 8888888888888888888 //
 		debugger.replaceAllBreakpointsWith(RM, 29);
 		stackFrames = debugger.continue_();
-		assertEquals(11, stackFrames.length);
+		assertEquals(12, stackFrames.length);
 		assertTLCStateFrame(stackFrames[0], 29, 3, 37, 25, RM, Context.Empty);
 		
 		// 8888888888888888888 Invariant EWD998!Inv 8888888888888888888 //
 		debugger.replaceAllBreakpointsWith(FOLDER, 150);
 		stackFrames = debugger.continue_();
-		assertEquals(11, stackFrames.length);
+		assertEquals(12, stackFrames.length);
 		assertTLCStateFrame(stackFrames[0], 150, 3, 162, 34, FOLDER, (Context) null); //TODO Assert context that contains the refinement mapping
 		
 		// 8888888888888888888 Test resolving a location (e.g. editor hovering) to a value 888888888888888 //
@@ -348,11 +420,19 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		assertEquals("FormalParamNode", var.getType());
 		assertEquals("line 117, col 9 to line 117, col 9 of module EWD998Chan", var.getResult());
 		var = debugger.evaluate(RM, "j", 118, 23, 118, 23);
-		assertEquals("LazyValue: a value represented in lazy form", var.getType());
-		assertEquals("<LAZY line 118, col 23 to line 118, col 23 of module EWD998Chan>", var.getResult());
+		assertEquals("OpApplNode", var.getType());
+		assertEquals("line 118, col 23 to line 118, col 23 of module EWD998Chan", var.getResult());
 		var = debugger.evaluate(RM, "j", 119, 56, 119, 56);
-		assertEquals("LazyValue: a value represented in lazy form", var.getType());
-		assertEquals("<LAZY line 119, col 56 to line 119, col 56 of module EWD998Chan>", var.getResult());
+		assertEquals("OpApplNode", var.getType());
+		assertEquals("line 119, col 56 to line 119, col 56 of module EWD998Chan", var.getResult());
+
+		debugger.replaceAllBreakpointsWith(RM, 119);
+		debugger.continue_();
+
+		// inbox[i][j].type (record field)
+		var = debugger.evaluate(RM, "type", 118, 26, 118, 29);
+		assertEquals("StringValue: a string", var.getType());
+		assertEquals("pl", var.getResult());
 
 		// PassToken
 		debugger.replaceAllBreakpointsWith(RM, 81);
@@ -360,12 +440,14 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		
 		// inbox[i][j].type (record field)
 		var = debugger.evaluate(RM, "type", 77, 26, 77, 29);
-		// TODO Evaluating record fields is not yet supported. In case of
-		// inbox[i][j].type, we will even have to backtrack to the node representing
-		// inbox in the result of SemanticNode#pathTo(77 26 77 29), apply [i][j],
-		// resolve the StringNode representing type to its StringValue, and select it
-		// from the RecordValue.
+		assertEquals("StringValue: a string", var.getType());
+		assertEquals("tok", var.getResult());
 
+		// ... = tkn.q + counter[i]...
+		var = debugger.evaluate(RM, "type", 81, 72, 81, 72);
+		assertEquals("IntValue: an integer", var.getType());
+		assertEquals("0", var.getResult());
+		
 		debugger.replaceAllBreakpointsWith(RM, 85);
 		debugger.continue_();
 
@@ -404,13 +486,8 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		
 		// before the UNCHANGED is evaluated
 		stackFrames = debugger.continue_();
-		assertEquals(7, stackFrames.length);
-		assertTLCActionFrame(stackFrames[0], 107, 6, 107, 32, RM, (Context) null, vars[0], vars[1]);
-
-		// evaluate the UNCHANGED
-		stackFrames = debugger.stepIn();
 		assertEquals(8, stackFrames.length);
-		assertTLCActionFrame(stackFrames[0], 107, 6, 107, 32, RM, (Context) null);
+		assertTLCActionFrame(stackFrames[0], 107, 6, 107, 32, RM, (Context) null, vars[0], vars[1]);
 
 		// Run to the state-constraint and a hit condition.
 		debugger.unsetBreakpoints();
@@ -418,9 +495,104 @@ public class EWD998ChanDebuggerTest extends TLCDebuggerTestCase {
 		sba.getBreakpoints()[0].setHitCondition("3");
 		debugger.setBreakpoints(sba);
 		stackFrames = debugger.continue_();
-		assertEquals(9, stackFrames.length);
+		assertEquals(10, stackFrames.length);
 		assertTLCStateFrame(stackFrames[0], 148, 3, 153, 45, RM, Context.Empty);
+
+		// Check Next action has expected number of successor states.
+		debugger.unsetBreakpoints();
+		debugger.setSpecBreakpoint();
+		stackFrames = debugger.continue_();
+		assertEquals(3, stackFrames.length);
+		assertTLCNextStatesFrame(stackFrames[0], 134, 20, 134, 23, RM, Context.Empty, 3);
 		
+		stackFrame = (TLCStackFrame) stackFrames[0];
+		assertEquals(new EvaluateResponse(), stackFrame.evaluate((String) null));
+		assertEquals("Syntax error while parsing breakpoint expression \\\"Does not exist\\\"", stackFrame.evaluate("Does not exist").getResult());
+		
+		assertEquals("FALSE", stackFrame.evaluate("Init").getResult());
+		assertEquals("FALSE", stackFrame.evaluate("InitiateProbe").getResult());
+		assertEquals("FALSE", stackFrame.evaluate("System").getResult());
+		assertEquals("FALSE", stackFrame.evaluate("Environment").getResult());
+		assertEquals("FALSE", stackFrame.evaluate("Next").getResult());
+		assertEquals("FALSE", stackFrame.evaluate("Spec").getResult());
+		assertEquals("TRUE", stackFrame.evaluate("StateConstraint").getResult());
+		assertEquals("2", stackFrame.evaluate("tpos").getResult());
+		assertEquals("TRUE", stackFrame.evaluate("Stop").getResult());
+		assertEquals("TRUE", stackFrame.evaluate("ActionConstraint").getResult());
+		
+		final EvaluateResponse er = stackFrame.evaluate("EnabledAlias");
+		assertNotNull(er);
+		assertEquals(
+				"[InitiateProbe |-> FALSE, PassToken |-> TRUE, SendMsg |-> TRUE, RecvMsg |-> FALSE, Deactivate |-> TRUE]",
+				er.getResult());
+		assertNotEquals(0, er.getVariablesReference());
+		Variable[] frob = stackFrame.getVariables(er.getVariablesReference());
+		assertEquals(5, frob.length);
+		assertEquals("Deactivate", frob[0].getName());
+		assertEquals("TRUE", frob[0].getValue());
+		assertEquals("InitiateProbe", frob[1].getName());
+		assertEquals("FALSE", frob[1].getValue());
+		assertEquals("PassToken", frob[2].getName());
+		assertEquals("TRUE", frob[2].getValue());
+		assertEquals("RecvMsg", frob[3].getName());
+		assertEquals("FALSE", frob[3].getValue());
+		assertEquals("SendMsg", frob[4].getName());
+		assertEquals("TRUE", frob[4].getValue());
+
+		// Dynamic watch expressions		
+		assertEquals("<<FALSE, FALSE>>", stackFrame.evaluate("[i \\in Nodes \\ {0} |-> PassToken(i)]").getResult());
+		assertEquals("<<FALSE, TRUE>>", stackFrame.evaluate("[i \\in Nodes \\ {0} |-> ENABLED PassToken(i)]").getResult());
+		
+		// *********************************************************** //
+		
+		// Some parameter (ibx) of an operator.
+		debugger.replaceAllBreakpointsWith(RM, 142);
+		stackFrames = debugger.continue_();
+		ea = new EvaluateArguments();
+		ea.setContext(EvaluateArgumentsContext.REPL);
+		ea.setExpression("ibx");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("<<>>", debugger.evaluate(ea).get().getResult());
+
+		debugger.replaceAllBreakpointsWith(RM, 84);
+		stackFrames = debugger.continue_();
+		ea = new EvaluateArguments();
+		ea.setContext(EvaluateArgumentsContext.REPL);
+		
+		// Expressions that reference the @ of an EXCEPT are not supported. The @ symbol
+		// is a syntactic component of EXCEPT and cannot be used independently. More
+		// importantly, @ is merely a shorthand, and users can readily eliminate it by
+		// expanding the expression explicitly.
+		ea.setExpression("@");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("line 84, col 77 to line 84, col 85 of module EWD998Chan\\n\\nSemantic error while parsing breakpoint expression \\\"@\\\"", debugger.evaluate(ea).get().getResult());
+		
+		// An expression involving a free-standing (non-constant) operator that doesn't
+		// occur in the scope of the breakpoint.
+		ea.setExpression("tpos");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("2", debugger.evaluate(ea).get().getResult());
+
+		// A LET definition (tkn).
+		ea.setExpression("tkn.color"); // tkn is a LET def
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("white", debugger.evaluate(ea).get().getResult());
+	
+		// A non-zero arity LET definition.
+		ea.setExpression("ccounter(0)+1");
+		ea.setFrameId(stackFrames[0].getId());
+		assertEquals("1", debugger.evaluate(ea).get().getResult());
+
+		// *********************************************************** //
+		
+		// POSTCONDITION
+		debugger.unsetBreakpoints();
+		sba = createBreakpointArgument(MDL, 212);
+		debugger.setBreakpoints(sba);
+		stackFrames = debugger.continue_();
+		assertEquals(1, stackFrames.length);
+		assertTLCFrame(stackFrames[0], 212, 9, 212, 68, MDL, Context.Empty);
+
 		// Remove all breakpoints and run the spec to completion.
 		debugger.unsetBreakpoints();
 		debugger.continue_();

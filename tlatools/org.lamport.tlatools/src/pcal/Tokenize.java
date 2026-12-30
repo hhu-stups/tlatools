@@ -432,19 +432,19 @@ public class Tokenize
     * Note: This use of static fields makes the class totally thread       *
     * unsafe.                                                              *
     ***********************************************************************/
-    private static Vector vspec = null ;
+    private static Vector<Vector<TLAToken>> vspec = null ;
           /*****************************************************************
           * vspec is a vector of vectors in which the TokenizedSpec is     *
           * constructed.  At the end, it is turned into an array.          *
           *****************************************************************/
 
-    private static Vector linev = new Vector(30, 30) ;
+    private static Vector<TLAToken> linev = new Vector<TLAToken>(30, 30) ;
           /*****************************************************************
           * Vector linev contains the tokens found so far on the current   *
           * line.                                                          *
           *****************************************************************/
 
-    private static char nextChar ;
+    private static int nextChar ;
           /*****************************************************************
           * nextChar is the next input character to be processed.          *
           *****************************************************************/
@@ -593,7 +593,7 @@ public class Tokenize
       * Appends nextChar to token, sets nextChar to the next character in  *
       * the input stream, and sets ncol to its column.                     *
       *********************************************************************/
-      { token = token + nextChar ;
+      { token = token + Character.toString(nextChar) ;
         skipNextChar() ;
       } ;
 
@@ -613,6 +613,20 @@ public class Tokenize
       * it an argument of TokenOut would have required modifying all the   *
       * calls of TokenOut.)                                                *
       *********************************************************************/
+
+    private static boolean inDefineBlock = false ;
+    /*********************************************************************
+    * When true, a top-level `,' (one at parenDepth 0 and not inside a   *
+    * \A/\E quantifier) is NOT treated as an expression terminator.      *
+    * This is needed when tokenizing the body of a PlusCal `define'      *
+    * block, which is a sequence of TLA+ unit-level constructs that may  *
+    * legitimately contain top-level commas, e.g. inside the `WITH'      *
+    * clause of an INSTANCE statement:                                   *
+    *                                                                    *
+    *     INSTANCE M WITH A <- {}, B <- {}                               *
+    *                                                                    *
+    * See GitHub issue tlaplus/tlaplus#136.                              *
+    *********************************************************************/
 
     private static String prevToken = " " ;
       /*********************************************************************
@@ -658,7 +672,14 @@ public class Tokenize
                                         || prevToken.equals("[")
                                         || prevToken.equals(","))))
                         || (   (   (    token.equals(",") 
-                                     && ! inQuantifier)
+                                     && ! inQuantifier
+                                     && ! inDefineBlock)
+                                /******************************************
+                                * `! inDefineBlock' added for issue       *
+                                * tlaplus/tlaplus#136 to permit a top-    *
+                                * level comma inside an INSTANCE ... WITH *
+                                * clause within a PlusCal `define' block. *
+                                ******************************************/
                                 || token.equals(")") 
                                 || token.equals("}") 
                                    /****************************************
@@ -726,7 +747,9 @@ public class Tokenize
                    * Set inQuantifier if necessary.                        *
                    ********************************************************/
                    if (    (   token.equals("\\A")
-                            || token.equals("\\E"))
+                            || token.equals("∀")
+                            || token.equals("\\E")
+                            || token.equals("∃"))
                         && (parenDepth == 0))
                      { inQuantifier = true ;} ;
                    if (    inQuantifier
@@ -790,10 +813,12 @@ public class Tokenize
                 || tok.equals("do")
                 || tok.equals("then")
                 || tok.equals(":=")
+                || tok.equals("≔")
                 || tok.equals("begin")
                 || tok.equals("variable")
                 || tok.equals("variables")
                 || tok.equals("||")
+                || tok.equals("‖")
 
          // The following are added to improve error reporting
          // and to make possible the omission of some final ";"s. 
@@ -835,7 +860,7 @@ public class Tokenize
       * whenever a \n character is removed from the input stream.          *
       *********************************************************************/
       { vspec.addElement(linev)    ;
-        linev = new Vector(30, 30) ;
+        linev = new Vector<TLAToken>(30, 30) ;
         col = 0 ;
       }
 
@@ -851,8 +876,24 @@ public class Tokenize
       { TLAExpr exp = InnerTokenize(charReader, true) ;
         return exp ; }
 
+    /*************************************************************************
+    * Like TokenizeExpr, but tokenizes the body of a PlusCal `define' block. *
+    * The only difference is that a top-level `,' (one at parenDepth 0 and   *
+    * not inside an unmatched \A/\E quantifier) is NOT treated as an         *
+    * expression terminator.  This is required because the body of a         *
+    * `define' block is a sequence of TLA+ unit-level constructs that can    *
+    * legitimately contain top-level commas, e.g. inside the WITH clause of  *
+    * an INSTANCE statement.  See GitHub issue tlaplus/tlaplus#136.          *
+    *************************************************************************/
+    public static TLAExpr TokenizeDefineBlock(PcalCharReader charReader) throws TokenizerException
+      { boolean savedInDefineBlock = inDefineBlock ;
+        inDefineBlock = true ;
+        try { return InnerTokenize(charReader, true) ; }
+        finally { inDefineBlock = savedInDefineBlock ; }
+      }
+
     public static String GetAlgorithmToken(PcalCharReader charReader) throws TokenizerException
-      { TLAExpr exp = InnerTokenize(charReader, false) ;
+      { InnerTokenize(charReader, false) ;
         return Delimiter ; }
 
     public static TLAExpr InnerTokenize(PcalCharReader charReader, 
@@ -876,7 +917,7 @@ public class Tokenize
         col  = ncol ;
         parseExpression = isExpr ;
         prevToken = " ";
-        vspec = new Vector(4) ;
+        vspec = new Vector<Vector<TLAToken>>(4) ;
           // Changed by LL on 13 Dec 2011 from new Vector(1000, 1000) ;
           // I don't know why such a large vector was being used
         reader = charReader ;
@@ -885,7 +926,7 @@ public class Tokenize
            * (private) methods.                                            *
            ****************************************************************/
 
-        linev = new Vector() ;
+        linev = new Vector<TLAToken>() ;
           /*****************************************************************
           * I don't know where linev is initialized, but adding this       *
           * initialization doesn't seem to make any difference.            *
@@ -935,6 +976,13 @@ public class Tokenize
                     { addNextChar();
                       state = ID;  
                     }
+                  else if ('ℕ' == nextChar
+                        || 'ℤ' == nextChar
+                        || 'ℝ' == nextChar)
+                    { addNextChar();
+                      TokenOut(Token.IDENT);
+                      gotoStart();
+                    }
                   else if (Misc.IsDigit(nextChar))
                     { addNextChar();
                       state = NUM_OR_ID; 
@@ -963,7 +1011,7 @@ public class Tokenize
                       startNewLine() ;
                       gotoStart(); 
                     }
-                  else if (PcalBuiltInSymbols.IsBuiltInPrefix("" + nextChar))
+                  else if (PcalBuiltInSymbols.IsBuiltInPrefix(Character.toString(nextChar)))
                     { addNextChar();
                       state = BUILT_IN ;
                     }
@@ -1087,7 +1135,7 @@ public class Tokenize
                    break;
 
                 case BUILT_IN :
-                  if (PcalBuiltInSymbols.IsBuiltInPrefix(token + nextChar))
+                  if (PcalBuiltInSymbols.IsBuiltInPrefix(token + Character.toString(nextChar)))
                     { addNextChar();
                       // state = BUILT_IN;
                     }
@@ -1236,7 +1284,7 @@ public class Tokenize
                       TokenOut(Token.STRING) ;
                       gotoStart();
                     }
-                  else if (PcalBuiltInSymbols.IsStringChar(nextChar))
+                  else if (PcalBuiltInSymbols.IsStringChar(Character.toString(nextChar)))
                     { addNextChar();
                       state = STRING ;
                     }

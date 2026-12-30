@@ -5,6 +5,7 @@ package tla2sany.semantic;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -15,7 +16,6 @@ import tla2sany.st.TreeNode;
 import tla2sany.utilities.Strings;
 import tla2sany.xml.SymbolContext;
 import tla2sany.xml.XMLExportable;
-import tlc2.tool.coverage.CostModel;
 
 public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExportable /* interface for exporting into XML */ {
 
@@ -27,7 +27,6 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
   private ExprOrOpArgNode  expr;
   private TreeNode         exprSTN;
   private boolean          implicit;
-  private CostModel        cm = CostModel.DO_NOT_RECORD;
 
   /* Constructors */
   public Subst(OpDeclNode odn, ExprOrOpArgNode exp, TreeNode exSTN, boolean imp) {
@@ -53,13 +52,6 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
   public final void setExprSTN(TreeNode stn) { this.exprSTN = stn; }
 
   public final boolean isImplicit() { return this.implicit; }
-  
-  public final CostModel getCM() { return this.cm; }
-  
-  public final Subst setCM(final CostModel cm) {
-	  this.cm = cm;
-	  return this;
-  }
 
   public static ExprOrOpArgNode getSub(Object param, Subst[] subs) {
     for (int i = 0; i < subs.length; i++) {
@@ -110,10 +102,13 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
     return res;
   }
 
-  public static SetOfLevelConstraints getSubLCSet(LevelNode body,
-						  Subst[] subs,
-						  boolean isConstant,
-                                                  int itr) {
+  public static SetOfLevelConstraints getSubLCSet(
+      LevelNode body,
+      Subst[] subs,
+      boolean isConstant,
+      int itr,
+      Errors errors
+    ) {
     /***********************************************************************
     * This should only be called after level checking has been called on   *
     * body and on all subs[i].getExpr().  The itr argument is the          *
@@ -146,7 +141,7 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
       if (sub != null &&
 	  sub.getOp() instanceof OpDefNode) {
 	OpDefNode subDef = (OpDefNode)sub.getOp();
-        subDef.levelCheck(itr);
+        subDef.levelCheck(itr, errors);
           /*****************************************************************
           * The call of getMaxLevel should be made only to a node that     *
           * has been level checked.  But this node has come from looking   *
@@ -155,7 +150,7 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
           * check it first, which is why we need the iteration number      *
           * argument of this method.                                       *
           *****************************************************************/
-	Integer mlevel = new Integer(subDef.getMaxLevel(alp.i));
+	int mlevel = subDef.getMaxLevel(alp.i);
 	Iterator<SymbolNode> iter1 = paramSet(alp.param, subs).iterator();
 	while (iter1.hasNext()) {
 	  res.put(iter1.next(), mlevel);
@@ -166,7 +161,7 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
   }
 
   public static SetOfArgLevelConstraints getSubALCSet(
-                  LevelNode body, Subst[] subs, int itr) {
+                  LevelNode body, Subst[] subs, int itr, Errors errors) {
     /***********************************************************************
     * Can be called only after levelCheck has been called on body.  The    *
     * argument itr is the argument for calling levelCheck.                 *
@@ -199,11 +194,11 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
 	SymbolNode op = (subOp == null) ? alp.op : ((OpArgNode)subOp).getOp();
 	if (op.isParam()) {
 	  ParamAndPosition pap = new ParamAndPosition(op, alp.i);
-          subParam.levelCheck(itr) ;
+          subParam.levelCheck(itr, errors) ;
             /***************************************************************
             * Must invoke levelCheck before invoking getLevel              *
             ***************************************************************/
-	  Integer subLevel = new Integer(subParam.getLevel());
+	  int subLevel = subParam.getLevel();
 	  res.put(pap, subLevel);
 	}
       }
@@ -247,16 +242,16 @@ public class Subst implements LevelConstants, ASTConstants, ExploreNode, XMLExpo
     visitor.postVisit(this);
   }
 
-  public final String toString(int depth) {
-    return "\nOp: " + Strings.indent(2,(op!=null ? op.toString(depth-1) :
+  public final String toString(int depth, Errors errors) {
+    return "\nOp: " + Strings.indent(2,(op!=null ? op.toString(depth-1, errors) :
                                            "<null>" )) +
-           "\nExpr: " + Strings.indent(2,(expr!=null ? expr.toString(depth-1) : "<null>"));
+           "\nExpr: " + Strings.indent(2,(expr!=null ? expr.toString(depth-1, errors) : "<null>"));
   }
 
-  public Element export(Document doc, SymbolContext context) {
+  public Element export(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       Element ret = doc.createElement("Subst");
-      ret.appendChild(op.export(doc,context));
-      ret.appendChild(expr.export(doc,context));
+      ret.appendChild(op.export(doc,context, filter));
+      ret.appendChild(expr.export(doc,context, filter));
       return ret;
     }
 

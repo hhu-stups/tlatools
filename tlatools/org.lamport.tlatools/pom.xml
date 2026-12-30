@@ -20,7 +20,7 @@
     <!-- which gets invoked from maven. Unfortunately, it means that the tasks which are executed        -->
     <!-- by ant are not visible to maven. In this case it results in sonar not finding necessary         -->
     <!-- data to include coverage information. The properties below make sure that sonar finds the data. -->
-	<sonar.sources>src,src-aj</sonar.sources>
+	<sonar.sources>src</sonar.sources>
 	<sonar.tests>test,test-verify,test-long,test-concurrent</sonar.tests>
 
 	<sonar.java.binaries>class</sonar.java.binaries>
@@ -61,13 +61,13 @@
         <plugin>
 	    <groupId>org.apache.maven.plugins</groupId>
 	    <artifactId>maven-antrun-plugin</artifactId>
-	    <version>1.8</version>
+	    <version>3.1.0</version>
 	    <executions>
 	    	<execution>
 	    		<id>compile</id>
 	    		<phase>compile</phase>
 	    		<configuration>
-	    			<tasks>
+	    			<target>
 
 						<taskdef name="junit"
 							classname="org.apache.tools.ant.taskdefs.optional.junit.JUnitTask"
@@ -79,7 +79,7 @@
 	    				<ant antfile="customBuild.xml" inheritRefs="true">
 	    					<target name="default-maven" />
 	    				</ant>
-	    			</tasks>
+	    			</target>
 	    		</configuration>
 	    		<goals>
 	    			<goal>run</goal>
@@ -90,7 +90,7 @@
 	    		<id>clean</id>
 	    		<phase>clean</phase>
 	    		<configuration>
-	    			<tasks>
+	    			<target>
 
 						<taskdef name="junit"
 							classname="org.apache.tools.ant.taskdefs.optional.junit.JUnitTask"
@@ -102,7 +102,7 @@
 	    				<ant antfile="customBuild.xml" inheritRefs="true">
 	    					<target name="clean" />
 	    				</ant>
-	    			</tasks>
+	    			</target>
 	    		</configuration>
 	    		<goals>
 	    			<goal>run</goal>
@@ -110,7 +110,7 @@
 	    	</execution>
 	   	 </executions>
 	  	</plugin>
-			<!-- Compile java sources and exclude aspects -->
+			<!-- Compile java sources -->
 	      <plugin>
 	        <groupId>org.eclipse.tycho</groupId>
 	        <artifactId>tycho-compiler-plugin</artifactId>
@@ -119,9 +119,6 @@
 				<!-- Ignore compiler errors due to forbidden sun.misc.Unsafe imports -->
 				<!-- https://bugs.eclipse.org/369187 -->
 				<compilerArgument>-err:-forbidden</compilerArgument>
-	          <excludeResources>
-	            <exludeResource>**/*.aj</exludeResource>
-	          </excludeResources>
 	        </configuration>
 	      </plugin>
 
@@ -165,28 +162,6 @@
 				</configuration>
 			</plugin>
 
-			<!-- Compile aspects -->
-            <plugin>
-                <!-- https://github.com/nickwongdev/aspectj-maven-plugin -->
-                <groupId>com.nickwongdev</groupId>
-                <artifactId>aspectj-maven-plugin</artifactId>
-                <version>1.12.1</version>
-                <configuration>
-                    <ajdtBuildDefFile>build.ajproperties</ajdtBuildDefFile>
-                </configuration>
-                <executions>
-                    <execution>
-                        <goals>
-                            <goal>compile</goal>
-                        </goals>
-                        <configuration>
-                            <complianceLevel>1.8</complianceLevel>
-                            <source>1.8</source>
-                            <target>1.8</target>
-                        </configuration>
-                    </execution>
-               </executions>
-           </plugin>
       </plugins>
   </build>
 
@@ -197,11 +172,6 @@
 		<version>1.7.1</version>
 		<scope>compile</scope>
 	</dependency>
-  		<dependency>
-            <groupId>org.aspectj</groupId>
-            <artifactId>aspectjrt</artifactId>
-            <version>1.9.1</version>
-        </dependency>
         <!-- REPL.java imports classes from org.jline.  The Toolbox (being an OSGi based Rich Client Platform) -->
         <!-- does not see the jline jars references in customBuild.xml or .classpath.  It has to find jline    -->
         <!-- elsewhere such as in the target platform (TLAToolbox.target) or on Maven Central.  For jline      -->
@@ -211,31 +181,43 @@
 		<dependency>
 		    <groupId>org.jline</groupId>
 		    <artifactId>jline-terminal</artifactId>
-		    <version>3.14.1</version>
+		    <version>3.25.0</version>
+		</dependency>
+		<!-- https://mvnrepository.com/artifact/org.jline/jline-console -->
+		<dependency>
+		    <groupId>org.jline</groupId>
+		    <artifactId>jline-console</artifactId>
+		    <version>3.25.0</version>
+		</dependency>
+		<!-- https://mvnrepository.com/artifact/org.jline/jline-builtins -->
+		<dependency>
+		    <groupId>org.jline</groupId>
+		    <artifactId>jline-builtins</artifactId>
+		    <version>3.25.0</version>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.jline/jline-reader -->
 		<dependency>
 		    <groupId>org.jline</groupId>
 		    <artifactId>jline-reader</artifactId>
-		    <version>3.14.1</version>
+		    <version>3.25.0</version>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/com.google.code.gson/gson -->
 		<dependency>
  		   <groupId>com.google.code.gson</groupId>
  		   <artifactId>gson</artifactId>
-		   <version>2.8.6</version>
+		   <version>2.14.0</version>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.eclipse.lsp4j/org.eclipse.lsp4j.jsonrpc.debug -->
 		<dependency>
 		    <groupId>org.eclipse.lsp4j</groupId>
 		    <artifactId>org.eclipse.lsp4j.debug</artifactId>
-		    <version>0.10.0</version>
+		    <version>0.21.1</version>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.eclipse.lsp4j/org.eclipse.lsp4j.jsonrpc -->
 		<dependency>
 		    <groupId>org.eclipse.lsp4j</groupId>
 		    <artifactId>org.eclipse.lsp4j.jsonrpc</artifactId>
-		    <version>0.10.0</version>
+		    <version>0.21.1</version>
 		</dependency>
       </dependencies>
 

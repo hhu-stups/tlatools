@@ -12,7 +12,7 @@ import java.util.Arrays;
 
 import util.FileUtil;
 
-public class LongVec implements Cloneable, Serializable {
+public class LongVec implements Serializable {
 	private static final long serialVersionUID = 2406899362740899071L;
 	protected long[] elementData;
 	protected int elementCount;
@@ -75,9 +75,10 @@ public class LongVec implements Cloneable, Serializable {
 		return this.elementCount;
 	}
 
+	//@ requires 0 <= elementCount && elementCount <= elementData.length;
 	private final void ensureCapacity(int minCapacity) {
 		if (elementData.length < minCapacity) {
-			int newCapacity = elementData.length + elementData.length;
+			int newCapacity = (int) Math.min(2L * elementData.length, Integer.MAX_VALUE - 8);
 			if (newCapacity < minCapacity) {
 				newCapacity = minCapacity;
 			}

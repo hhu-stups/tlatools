@@ -36,16 +36,6 @@ public class ModulePointer {
 
   // Returns the String name of this module
   final String getName() { 
-    /*
-    // Debug
-    String ret; 
-    try { 
-      ret = treeNode.heirs()[0].heirs()[1].getImage(); 
-    } catch (Exception e) { 
-      ToolIO.out.println("In ModulePointer.getName(); bad TreeNode is:\n"); 
-      treeNode.printST(0); 
-    } 
-    */
     return treeNode.heirs()[0].heirs()[1].getImage(); 
   }
 
@@ -56,7 +46,7 @@ public class ModulePointer {
 
 
   // Return the associated ModuleRelatives object
-  final ModuleRelatives getRelatives() { return moduleRelatives; }
+  public final ModuleRelatives getRelatives() { return moduleRelatives; }
 
 
   // Set the ModuleRelatives field
@@ -67,19 +57,19 @@ public class ModulePointer {
 
 
   // Returns Vector of names of modules extended
-  Vector getNamesOfModulesExtended() {
+  Vector<String> getNamesOfModulesExtended() {
     return moduleRelatives.directlyExtendedModuleNames; 
   }
   
 
   // Returns Vector of names of modules instanced
-  Vector getNamesOfModulesInstantiated() { 
+  Vector<String> getNamesOfModulesInstantiated() { 
     return moduleRelatives.directlyInstantiatedModuleNames; 
   }
 
 
   // Returns Vector of names of Module pointers for immediate inner modules
-  Vector getDirectInnerModules() { 
+  Vector<ModulePointer> getDirectInnerModules() { 
     return moduleRelatives.directInnerModules; 
   }
 

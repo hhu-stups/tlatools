@@ -5,7 +5,11 @@
 
 package tlc2.tool;
 
+import java.util.Arrays;
 import java.util.LinkedList;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -76,16 +80,13 @@ public final class StateVec implements IStateFunctor, INextStateFunctor {
   }
 
   public final TLCState elementAt(int i) { return this.v[i]; }
-
-  public boolean isLastElement(final TLCState state) {
-	  if (isEmpty()) {
-		  return false;
-	  }
-	  return this.elementAt(size() - 1) == state;
-  }
   
   public TLCState first() {
 	return elementAt(0);
+  }
+  
+  public TLCState last() {
+	  return elementAt(size() - 1);
   }
 
   public final void clear() {
@@ -214,5 +215,13 @@ public final class StateVec implements IStateFunctor, INextStateFunctor {
   
   public final boolean hasStates() {
 	  return !isEmpty();
+  }
+  
+  public Stream<TLCState> stream() {
+	return Arrays.stream(this.v, 0, this.size);
+  }
+
+  public List<TLCState> toList() {
+	  return stream().collect(Collectors.toList());
   }
 }

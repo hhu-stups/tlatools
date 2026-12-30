@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Sat 23 February 2008 at 10:15:47 PST by lamport
 //      modified on Fri Aug 10 15:09:07 PDT 2001 by yuanyu
@@ -14,8 +15,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import tla2sany.semantic.OpDeclNode;
+import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SymbolNode;
 import tla2sany.st.Location;
 import tlc2.output.EC;
@@ -24,8 +27,8 @@ import tlc2.tool.Action;
 import tlc2.tool.FingerprintException;
 import tlc2.tool.StateVec;
 import tlc2.tool.TLCState;
+import tlc2.tool.TLCStateInfo;
 import tlc2.tool.coverage.CostModel;
-import tlc2.util.Context;
 import tlc2.util.FP64;
 import tlc2.value.IMVPerm;
 import tlc2.value.IValue;
@@ -37,7 +40,7 @@ import util.Assert;
 import util.TLAConstants;
 import util.UniqueString;
 
-public class RecordValue extends Value implements Applicable {
+public class RecordValue extends Value implements FunctionValue {
   private static final UniqueString BLI = UniqueString.of("beginLine");
   private static final UniqueString BCOL = UniqueString.of("beginColumn");
   private static final UniqueString ELI = UniqueString.of("endLine");
@@ -46,11 +49,14 @@ public class RecordValue extends Value implements Applicable {
   private static final UniqueString NAME = UniqueString.of("name");
   private static final UniqueString LOC = UniqueString.of("location");
   private static final UniqueString CTXT = UniqueString.of("context");
+  private static final UniqueString PARAMS = UniqueString.of("parameters");
   private static final UniqueString ACTION = UniqueString.of("_action");
 
   public final UniqueString[] names;   // the field names
   public final Value[] values;         // the field values
-  private boolean isNorm;
+  // Workers may share this record, so normalize() sorts names and values in
+  // place under a lock. A method that reads them unsorted reads snapshot().
+  private volatile boolean isNorm;
   public static final RecordValue EmptyRcd = new RecordValue(new UniqueString[0], new Value[0], true);
 
   /* Constructor */
@@ -78,8 +84,8 @@ public class RecordValue extends Value implements Applicable {
 	// where this would have been useful. Consider refactoring the CM module
 	// override once sufficient time has passed that we can expect most users to be
 	// on a version of TLC with this constructor.
-	public RecordValue(final Map<UniqueString, Value> m) {
-		final List<Map.Entry<UniqueString, Value>> entries = new ArrayList<>(m.entrySet());
+	public RecordValue(final Map<UniqueString, ? extends Value> m) {
+		final List<Map.Entry<UniqueString, ? extends Value>> entries = new ArrayList<>(m.entrySet());
 
 		this.names = new UniqueString[entries.size()];
 		this.values = new Value[entries.size()];
@@ -89,6 +95,15 @@ public class RecordValue extends Value implements Applicable {
 			this.values[i] = entries.get(i).getValue();
 		}
 	}
+
+  public RecordValue(final RecordValue existing, UniqueString name, Value v) {
+	  this(existing.snapshot(), name, v, false);
+  }
+
+  private RecordValue(final RecordValue existing, UniqueString name, Value v, boolean isNorm) {
+	  this(Stream.concat(Arrays.stream(existing.names), Stream.of(name)).toArray(UniqueString[]::new),
+				Stream.concat(Arrays.stream(existing.values), Stream.of(v)).toArray(Value[]::new), isNorm);
+  }
 
   public RecordValue(final Location location) {
 		this.names = new UniqueString[5];
@@ -111,10 +126,65 @@ public class RecordValue extends Value implements Applicable {
 		
 		this.isNorm = false;
   }
+  
+  public RecordValue(final OpDefNode odn) {
+	  	this.names = new UniqueString[2];
+    	this.values = new Value[this.names.length];
+    	
+		this.names[0] = NAME;
+		this.values[0] = new StringValue(odn.getName());
+		
+		this.names[1] = LOC;
+		this.values[1] = new RecordValue(odn.getLocation());
+    	
+		this.isNorm = false;
+  }
+  
+  public RecordValue(final OpDeclNode odn) {
+	  	this.names = new UniqueString[2];
+    	this.values = new Value[this.names.length];
+    	
+		this.names[0] = NAME;
+		this.values[0] = new StringValue(odn.getName());
+		
+		this.names[1] = LOC;
+		this.values[1] = new RecordValue(odn.getLocation());
+    	
+		this.isNorm = false;
+  }
+  
+  public RecordValue(final OpDeclNode odn, final UniqueString u, final Value v) {
+	  	this.names = new UniqueString[3];
+    	this.values = new Value[this.names.length];
+    	
+		this.names[0] = NAME;
+		this.values[0] = new StringValue(odn.getName());
+		
+		this.names[1] = LOC;
+		this.values[1] = new RecordValue(odn.getLocation());
+
+		this.names[2] = u;
+		this.values[2] = v;
+
+		this.isNorm = false;
+  }
 
   public RecordValue(final Action action) {
-		this.names = new UniqueString[2];
-		this.values = new Value[this.names.length];
+	    final Map<UniqueString, Value> parameters = action.getParameters();    
+	    if (parameters.isEmpty()) {
+	    	this.names = new UniqueString[2];
+	    	this.values = new Value[this.names.length];
+	    } else {
+	    	this.names = new UniqueString[4];	    	
+	    	this.values = new Value[this.names.length];
+	    	
+			this.names[2] = CTXT;
+			this.values[2] = new RecordValue(parameters);
+
+			this.names[3] = PARAMS;
+			this.values[3] = new TupleValue(
+					action.getParameters().keySet().stream().map(StringValue::new).toArray(Value[]::new));
+	    }
 
 		this.names[0] = NAME;
 		this.values[0] = new StringValue(action.getName());
@@ -125,20 +195,34 @@ public class RecordValue extends Value implements Applicable {
 		this.isNorm = false;
   }
 
-  public RecordValue(final Action action, final Context ctxt) {
-		this.names = new UniqueString[3];
+  public RecordValue(final Action action, final UniqueString u, final Value v) {
+		final Map<UniqueString, Value> parameters = action.getParameters();
+		this.names = new UniqueString[parameters.isEmpty() ? 3 : 5];
 		this.values = new Value[this.names.length];
 
 		this.names[0] = NAME;
 		this.values[0] = new StringValue(action.getName());
-		
+
 		this.names[1] = LOC;
 		this.values[1] = new RecordValue(action.getDefinition());
-		
-		this.names[2] = CTXT;
-		this.values[2] = new RecordValue(ctxt.toMap());
+
+		this.names[2] = u;
+		this.values[2] = v;
+
+		if (!parameters.isEmpty()) {
+			this.names[3] = CTXT;
+			this.values[3] = new RecordValue(parameters);
+
+			this.names[4] = PARAMS;
+			this.values[4] = new TupleValue(
+					action.getParameters().keySet().stream().map(StringValue::new).toArray(Value[]::new));
+		}
 		
 		this.isNorm = false;
+  }
+
+  public RecordValue(final TLCStateInfo info) {
+	  this(info.state);
   }
 
   public RecordValue(final TLCState state) {
@@ -163,7 +247,7 @@ public class RecordValue extends Value implements Applicable {
 
 		//TODO: _action too verbose?
 		this.names[0] = ACTION;
-		this.values[0] = new RecordValue(action, action.con);
+		this.values[0] = new RecordValue(action);
 		
 		for (int i = 0; i < vars.length; i++) {
 			this.names[i+1] = vars[i].getName();
@@ -228,6 +312,11 @@ public class RecordValue extends Value implements Applicable {
         if (obj instanceof ModelValue) {
             return ((ModelValue) obj).modelValueCompareTo(this);
         }
+        // A tuple or a function whose domain is not all strings, so compare as functions.
+        Value fcn = obj instanceof Value ? ((Value) obj).toFcnRcd() : null;
+        if (fcn != null) {
+          return this.toFcnRcd().compareTo(fcn);
+        }
         Assert.fail("Attempted to compare record:\n" + Values.ppr(this.toString()) +
         "\nwith non-record\n" + Values.ppr(obj.toString()), getSource());
       }
@@ -261,6 +350,11 @@ public class RecordValue extends Value implements Applicable {
       if (rcd == null) {
         if (obj instanceof ModelValue)
            return ((ModelValue) obj).modelValueEquals(this) ;
+        // A tuple or a function whose domain is not all strings, so compare as functions.
+        Value fcn = obj instanceof Value ? ((Value) obj).toFcnRcd() : null;
+        if (fcn != null) {
+          return this.toFcnRcd().equals(fcn);
+        }
         Assert.fail("Attempted to check equality of record:\n" + Values.ppr(this.toString()) +
         "\nwith non-record\n" + Values.ppr(obj.toString()), getSource());
       }
@@ -308,28 +402,23 @@ public class RecordValue extends Value implements Applicable {
   public final Value takeExcept(ValueExcept ex) {
     try {
       if (ex.idx < ex.path.length) {
-        int rlen = this.names.length;
+        final RecordValue r = this.snapshot();
+        int rlen = r.names.length;
         Value[] newValues = new Value[rlen];
         Value arcVal = ex.path[ex.idx];
         if (arcVal instanceof StringValue) {
           UniqueString arc = ((StringValue)arcVal).val;
           for (int i = 0; i < rlen; i++) {
-            if (this.names[i].equals(arc)) {
+            if (r.names[i].equals(arc)) {
               ex.idx++;
-              newValues[i] = this.values[i].takeExcept(ex);
+              newValues[i] = r.values[i].takeExcept(ex);
             }
             else {
-              newValues[i] = this.values[i];
+              newValues[i] = r.values[i];
             }
           }
-          UniqueString[] newNames = this.names;
-          if (!this.isNorm) {
-            newNames = new UniqueString[rlen];
-            for (int i = 0; i < rlen; i++) {
-              newNames[i] = this.names[i];
-            }
-          }
-          return new RecordValue(newNames, newValues, this.isNorm);
+          // An unsorted snapshot's names are already a private copy.
+          return new RecordValue(r.names, newValues, r.isNorm);
         }
         else {
             MP.printWarning(EC.TLC_WRONG_RECORD_FIELD_NAME, new String[]{Values.ppr(arcVal.toString())});
@@ -397,11 +486,9 @@ public class RecordValue extends Value implements Applicable {
         Assert.fail("Attempted to access record by a non-string argument: " + Values.ppr(arg.toString()), getSource());
       }
       UniqueString name = ((StringValue)arg).getVal();
-      int rlen = this.names.length;
-      for (int i = 0; i < rlen; i++) {
-        if (name.equals(this.names[i])) {
-          return this.values[i];
-        }
+      final Value v = this.lookup(name);
+      if (v != null) {
+        return v;
       }
       Assert.fail("Attempted to access nonexistent field '" + name +
           "' of record\n" + Values.ppr(this.toString()), getSource());
@@ -435,13 +522,7 @@ public class RecordValue extends Value implements Applicable {
         Assert.fail("Attempted to access record by a non-string argument: " + Values.ppr(arg.toString()), getSource());
       }
       UniqueString name = ((StringValue)arg).getVal();
-      int rlen = this.names.length;
-      for (int i = 0; i < rlen; i++) {
-        if (name.equals(this.names[i])) {
-          return this.values[i];
-        }
-      }
-      return null;
+      return this.lookup(name);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -449,14 +530,35 @@ public class RecordValue extends Value implements Applicable {
     }
   }
 
+  // Comparing UniqueStrings locks nothing, so the search may hold the lock.
+  private final Value lookup(final UniqueString name) {
+    if (this.isNorm) {
+      return this.find(name);
+    }
+    synchronized (this) {
+      return this.find(name);
+    }
+  }
+
+  private final Value find(final UniqueString name) {
+    int rlen = this.names.length;
+    for (int i = 0; i < rlen; i++) {
+      if (name.equals(this.names[i])) {
+        return this.values[i];
+      }
+    }
+    return null;
+  }
+
   @Override
   public final Value getDomain() {
     try {
-    	Value[] dElems = new Value[this.names.length];
-      for (int i = 0; i < this.names.length; i++) {
-        dElems[i] = new StringValue(this.names[i]);
+      final RecordValue r = this.snapshot();
+    	Value[] dElems = new Value[r.names.length];
+      for (int i = 0; i < r.names.length; i++) {
+        dElems[i] = new StringValue(r.names[i]);
       }
-      return new SetEnumValue(dElems, this.isNormalized());
+      return new SetEnumValue(dElems, r.isNorm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -488,10 +590,43 @@ public class RecordValue extends Value implements Applicable {
   @Override
   public final boolean isNormalized() { return this.isNorm; }
 
+  // Returns this record if it's sorted, or else a copy of it taken under the
+  // lock. The copy is private to the caller, so no worker sorts it midway.
+  // Code outside this class must read names and values only of a snapshot.
+  public final RecordValue snapshot() {
+    if (this.isNorm) {
+      return this;
+    }
+    synchronized (this) {
+      if (this.isNorm) {
+        return this;
+      }
+      final RecordValue r = new RecordValue(this.names.clone(), this.values.clone(), false);
+      r.cm = this.cm;
+      return r;
+    }
+  }
+
   @Override
   public final Value normalize() {
     try {
       if (!this.isNorm) {
+        synchronized (this) {
+          if (!this.isNorm) {
+            sort();
+            this.isNorm = true;
+          }
+        }
+      }
+      return this;
+    }
+    catch (RuntimeException | OutOfMemoryError e) {
+      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
+      else { throw e; }
+    }
+  }
+
+  private final void sort() {
         int len = this.names.length;
         for (int i = 1; i < len; i++) {
           int cmp = this.names[0].compareTo(this.names[i]);
@@ -523,19 +658,12 @@ public class RecordValue extends Value implements Applicable {
           this.names[j] = st;
           this.values[j] = val;
         }
-        this.isNorm = true;
-      }
-      return this;
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
   }
 
   @Override
   public final void deepNormalize() {
 	  try {
+      final Value[] values = this.snapshot().values;
       for (int i = 0; i < values.length; i++) {
           values[i].deepNormalize();
         }
@@ -550,9 +678,10 @@ public class RecordValue extends Value implements Applicable {
   @Override
   public final boolean isDefined() {
     try {
+      final Value[] values = this.snapshot().values;
       boolean defined = true;
-      for (int i = 0; i < this.values.length; i++) {
-        defined = defined && this.values[i].isDefined();
+      for (int i = 0; i < values.length; i++) {
+        defined = defined && values[i].isDefined();
       }
       return defined;
     }
@@ -565,9 +694,10 @@ public class RecordValue extends Value implements Applicable {
   @Override
   public final IValue deepCopy() {
     try {
-    	Value[] vals = new Value[this.values.length];
-      for (int i = 0; i < this.values.length; i++) {
-        vals[i] = (Value) this.values[i].deepCopy();
+      final RecordValue r = this.snapshot();
+    	Value[] vals = new Value[r.values.length];
+      for (int i = 0; i < r.values.length; i++) {
+        vals[i] = (Value) r.values[i].deepCopy();
       }
       // Following code modified 16 June 2015 by adding Arrays.copyOf to fix
       // the following bug that seems to have manifested itself only in TLC.Print and
@@ -576,26 +706,7 @@ public class RecordValue extends Value implements Applicable {
       // corresponding modification on the values array. Thus, the names are
       // copied too to prevent any modification/normalization done to the
       // original to appear in the deepCopy.
-      return new RecordValue(Arrays.copyOf(this.names, this.names.length), vals, this.isNorm);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      boolean canAssign = ((val instanceof RecordValue) &&
-        this.names.length == ((RecordValue)val).names.length);
-      if (!canAssign) return false;
-      for (int i = 0; i < this.values.length; i++) {
-        canAssign = (canAssign &&
-         this.names[i].equals(((RecordValue)val).names[i]) &&
-         this.values[i].assignable(((RecordValue)val).values[i]));
-      }
-      return canAssign;
+      return new RecordValue(Arrays.copyOf(r.names, r.names.length), vals, r.isNorm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -608,8 +719,11 @@ public class RecordValue extends Value implements Applicable {
 		final int index = vos.put(this);
 		if (index == -1) {
 			vos.writeByte(RECORDVALUE);
+			final RecordValue r = this.snapshot();
+			final UniqueString[] names = r.names;
+			final Value[] values = r.values;
 			final int len = names.length;
-			vos.writeInt((isNormalized()) ? len : -len);
+			vos.writeInt(r.isNorm ? len : -len);
 			for (int i = 0; i < len; i++) {
 				final int index1 = vos.put(names[i]);
 				if (index1 == -1) {
@@ -676,17 +790,18 @@ public class RecordValue extends Value implements Applicable {
   @Override
   public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
     try {
-      int len = this.names.length;
+      final RecordValue r = this.snapshot();
+      int len = r.names.length;
 
       sb.append("[");
       if (len > 0) {
-        sb.append(this.names[0] + TLAConstants.RECORD_ARROW);
-        sb = this.values[0].toString(sb, offset, swallow);
+        sb.append(r.names[0] + TLAConstants.RECORD_ARROW);
+        sb = r.values[0].toString(sb, offset, swallow);
       }
       for (int i = 1; i < len; i++) {
         sb.append(", ");
-        sb.append(this.names[i] + TLAConstants.RECORD_ARROW);
-        sb = this.values[i].toString(sb, offset, swallow);
+        sb.append(r.names[i] + TLAConstants.RECORD_ARROW);
+        sb = r.values[i].toString(sb, offset, swallow);
       }
       return sb.append("]");
     }
@@ -723,13 +838,11 @@ public class RecordValue extends Value implements Applicable {
 		return res;
 	}
 
-	public static IValue createFrom(final ValueInputStream vos, final Map<String, UniqueString> tbl) throws EOFException, IOException {
+	public static IValue createFromExternal(final ValueInputStream vos) throws EOFException, IOException {
 		final int index = vos.getIndex();
-		boolean isNorm = true;
 		int len = vos.readInt();
 		if (len < 0) {
 			len = -len;
-			isNorm = false;
 		}
 		final UniqueString[] names = new UniqueString[len];
 		final Value[] vals = new Value[len];
@@ -740,33 +853,45 @@ public class RecordValue extends Value implements Applicable {
 				names[i] = vos.getValue(index1);
 			} else {
 				final int index1 = vos.getIndex();
-				names[i] = UniqueString.read(vos.getInputStream(), tbl);
+				names[i] = UniqueString.readExternal(vos.getInputStream());
 				vos.assign(names[i], index1);
 			}
-			vals[i] = (Value) vos.read(tbl);
+			vals[i] = (Value) vos.readExternal();
 		}
-		final Value res = new RecordValue(names, vals, isNorm);
+		// If a RecordValue is de-serialized with a potentially different UniqueString
+		// table, the RecordValue is not guaranteed to be normalized.
+		final Value res = new RecordValue(names, vals, false);
 		vos.assign(res, index);
 		return res;
 	}
 
 	public TLCState toState() {
+		// rcd can be a superset or subset of the spec's variables, which is why we
+		// cannot simply redefine the values of the state created from
+		// TLCState.Empty.createEmpty(). If would be more elegant to add new
+		// functionality to TLCStateMut. However, the class is final and we should
+		// generally not add additional fields for performance reasons. Thus, create a
+		// nested TLCStateMut or TLCStateMutExt to correctly handle fingerprinting, ....
 			final TLCState state = TLCState.Empty.createEmpty();
 			final OpDeclNode[] vars = state.getVars();
+			final RecordValue r = this.snapshot();
 			for (int i = 0; i < vars.length; i++) {
 				final UniqueString name = vars[i].getName();
-				int rlen = this.names.length;
+				int rlen = r.names.length;
 				for (int j = 0; j < rlen; j++) {
-					if (name.equals(this.names[j])) {
-						state.bind(name, this.values[j]);
+					if (name.equals(r.names[j])) {
+						state.bind(name, r.values[j]);
 					}
 				}
 			}
-			return new PrintTLCState(this, state);
+			// PrintTLCState reads the record's fields after this method returns.
+			return new PrintTLCState(r, state);
 		}
 
-		private static final class PrintTLCState extends TLCState {
+		public static final class PrintTLCState extends TLCState {
 
+			private static final UniqueString _FORMAT = UniqueString.of("_format");
+			public static final UniqueString _ALIAS_EVAL_ERROR = UniqueString.of("_ALIASEvalError");
 			private final RecordValue rcd;
 			private final TLCState state;
 
@@ -777,23 +902,46 @@ public class RecordValue extends Value implements Applicable {
 
 			@Override
 			public String toString() {
+				return toString((TLCState) null);
+			}
+
+			@Override
+			public String toString(final TLCState lastState) {
 				final StringBuffer result = new StringBuffer();
-				int vlen = rcd.names.length;
-				if (vlen == 1) {
-					result.append(rcd.names[0].toString());
-					result.append(" = ");
-					result.append(Values.ppr(rcd.values[0]));
-					result.append("\n");
+				final int vlen = rcd.names.length;
+				
+				final int idx = Arrays.asList(rcd.names).indexOf(_FORMAT);
+
+				final String format;
+				if (idx > -1) {
+					format = ((StringValue) rcd.values[idx]).val.toString();
 				} else {
-					for (int i = 0; i < vlen; i++) {
-						UniqueString key = rcd.names[i];
-						result.append("/\\ ");
-						result.append(key.toString());
-						result.append(" = ");
-						result.append(Values.ppr(rcd.values[i]));
-						result.append("\n");
+					if (vlen == 1) {
+						format = "%s = %s\n";
+					} else {
+						format = "/\\ %s = %s\n";
 					}
 				}
+				
+				for (int i = 0; i < vlen; i++) {
+					if (i == idx) {
+						continue;
+					}
+					// An ALIAS evaluation error is listed even if it did not change, so that it
+					// is not overlooked in a long trace.
+					if (lastState != null && rcd.names[i] != _ALIAS_EVAL_ERROR) {
+						// lastState is the predecessor as printed, usually its alias. this.state
+						// lacks the fields that are not variables, but the lookup of an alias
+						// finds them.
+						if (isUnchanged(lastState.lookup(rcd.names[i]), rcd.values[i])) {
+							continue;
+						}
+					}
+					final String key = rcd.names[i].toString();
+					final String value = Values.ppr(rcd.values[i]);
+					result.append(String.format(format, key, value));
+				}
+
 				return result.toString();
 			}
 
@@ -818,8 +966,8 @@ public class RecordValue extends Value implements Applicable {
 			}
 
 			@Override
-			public String toString(TLCState lastState) {
-				return this.state.toString(lastState);
+			public String toString(UniqueString[] vars, TLCState lastState) {
+				return this.state.toString(vars, lastState);
 			}
 
 			@Override
@@ -839,12 +987,23 @@ public class RecordValue extends Value implements Applicable {
 
 			@Override
 			public IValue lookup(UniqueString var) {
-				return this.state.lookup(var);
+				if (this.state.containsKey(var)) {
+					return this.state.lookup(var);
+				}
+				return this.rcd.select(new StringValue(var));
 			}
 
 			@Override
 			public boolean containsKey(UniqueString var) {
-				return this.state.containsKey(var);
+				if (this.state.containsKey(var)) {
+					return true;
+				}
+				for (int i = 0; i < this.rcd.names.length; i++) {
+					if (this.rcd.names[i] == var) {
+						return true;
+					}
+				}
+				return false;
 			}
 
 			@Override
@@ -876,10 +1035,17 @@ public class RecordValue extends Value implements Applicable {
 			public TLCState createEmpty() {
 				return this.state.createEmpty();
 			}
+
+			public Value getRecord() {
+				return rcd;
+			}
 		}
 
 		@Override
 		public List<TLCVariable> getTLCVariables(final TLCVariable prototype, Random rnd) {
+			final RecordValue r = this.snapshot();
+			final UniqueString[] names = r.names;
+			final Value[] values = r.values;
 			final List<TLCVariable> nestedVars = new ArrayList<>(values.length);
 			for (int i = 0; i < names.length; i++) {
 				final UniqueString uniqueString = names[i];

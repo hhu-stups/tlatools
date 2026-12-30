@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Sat 23 February 2008 at 10:18:01 PST by lamport
 //      modified on Fri Aug 10 15:09:53 PDT 2001 by yuanyu
@@ -7,7 +8,6 @@
 package tlc2.value.impl;
 
 import java.io.IOException;
-import java.math.BigInteger;
 
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -20,14 +20,19 @@ import tlc2.value.Values;
 import util.Assert;
 import util.UniqueString;
 
+/**
+ * The set of records [h_1: S_1, h_2: S_2, ..., h_n: S_n], whose elements are the
+ * records [h_1 |-> e_1, ..., h_n |-> e_n] with e_i \in S_i.
+ */
 public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   public final UniqueString[] names;      // The names of the fields.
   public final Value[] values;            // The values of the fields.
-  protected SetEnumValue rcdSet;
+  protected volatile SetEnumValue rcdSet;
 
   /* Constructor */
   public SetOfRcdsValue(UniqueString[] names, Value[] values, boolean isNorm) {
 	  assert names.length == values.length; // see tlc2.tool.Tool.evalAppl(OpApplNode, Context, TLCState, TLCState, int) case for OPCODE_sor
+	  assert values.length > 0; // a record set spells out its fields and there is no syntax for none of them; [] parses as the box operator
     this.names = names;
     this.values = values;
     this.rcdSet = null;
@@ -47,8 +52,7 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final int compareTo(Object obj) {
     try {
-      this.convertAndCache();
-      return this.rcdSet.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -76,8 +80,7 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
         }
         return true;
       }
-      this.convertAndCache();
-      return this.rcdSet.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -85,6 +88,12 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ESE_RcdSetMember ==
+  //   ASSUME NEW S, NEW T, NEW r
+  //   PROVE  r \in [n1 : S, n2 : T] <=> /\ r = [x \in DOMAIN r |-> r[x]]
+  //                                     /\ DOMAIN r = {"n1", "n2"}
+  //                                     /\ r.n1 \in S
+  //                                     /\ r.n2 \in T
   @Override
   public final boolean member(Value elem) {
     try {
@@ -113,13 +122,30 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW S, NEW T, IsFiniteSet(S), IsFiniteSet(T)
+  //         PROVE  IsFiniteSet([n1 : S, n2 : T])
+  //
+  // THEOREM ESE_RcdSetEmptyFinite ==
+  //   ASSUME NEW S, NEW T, S = {} \/ T = {}
+  //   PROVE  IsFiniteSet([n1 : S, n2 : T])
+  //
+  // An empty field makes the record set {} whatever the other fields are, so
+  // the loop reads every field to find the empty one rather than stopping at
+  // the first field that is not finite. isEmpty is only asked of a field that
+  // isFinite has answered for, because an empty set is finite, and asking one
+  // that TLC cannot enumerate, such as Nat \ {0}, would fail instead.
   @Override
   public final boolean isFinite() {
     try {
+      boolean allFinite = true;
       for (int i = 0; i < this.values.length; i++) {
-        if (!this.values[i].isFinite()) return false;
+        if (this.values[i].isFinite()) {
+          if (this.values[i].isEmpty()) { return true; }
+        } else {
+          allFinite = false;
+        }
       }
-      return true;
+      return allFinite;
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -157,9 +183,19 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW S, NEW T, IsFiniteSet(S), IsFiniteSet(T)
+  //         PROVE  /\ IsFiniteSet([h: S, g: T])
+  //                /\ Cardinality([h: S, g: T]) = Cardinality(S) * Cardinality(T)
+  //
+  // The loop below is that product over any number of fields, which is why this
+  // class computes the size without enumerating the set. isFinite above is the
+  // IsFiniteSet conjunct.
   @Override
   public final int size() {
     try {
+      if (this.isEmpty()) {
+        return 0;
+      }
       long sz = 1;
       for (int i = 0; i < this.values.length; i++) {
         sz *= this.values[i].size();
@@ -178,6 +214,9 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
 
 	@Override
 	protected boolean needBigInteger() {
+		if (this.isEmpty()) {
+			return false;
+		}
 		long sz = 1;
 		for (int i = 0; i < values.length; i++) {
 			sz *= values[i].size();
@@ -191,15 +230,11 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final boolean isNormalized() {
     try {
-      if (this.rcdSet == null || this.rcdSet == SetEnumValue.DummyEnum) {
-        for (int i = 0; i < this.names.length; i++) {
-          if (!this.values[i].isNormalized()) {
-            return false;
-          }
-        }
-        return true;
+      final SetEnumValue rcdSet = this.rcdSet;
+      if (rcdSet == null) {
+        return this.valuesNormalized();
       }
-      return this.rcdSet.isNormalized();
+      return rcdSet.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -207,16 +242,26 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  private final boolean valuesNormalized() {
+    for (int i = 0; i < this.names.length; i++) {
+      if (!this.values[i].isNormalized()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @Override
   public final Value normalize() {
     try {
-      if (this.rcdSet == null || this.rcdSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue rcdSet = this.rcdSet;
+      if (rcdSet == null) {
         for (int i = 0; i < this.names.length; i++) {
           this.values[i].normalize();
         }
       }
       else {
-        this.rcdSet.normalize();
+        rcdSet.normalize();
       }
       return this;
     }
@@ -231,12 +276,6 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
 	    try {
       for (int i = 0; i < values.length; i++) {
           values[i].deepNormalize();
-        }
-        if (rcdSet == null) {
-          rcdSet = SetEnumValue.DummyEnum;
-        }
-        else if (rcdSet != SetEnumValue.DummyEnum) {
-          rcdSet.deepNormalize();
         }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
@@ -298,23 +337,11 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
   /* The fingerprint  */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.rcdSet.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -325,8 +352,7 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.rcdSet.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -334,29 +360,30 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
-  private final void convertAndCache() {
-    if (this.rcdSet == null) {
-      this.rcdSet = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  private final SetEnumValue convertAndCache() {
+    SetEnumValue rcdSet = this.rcdSet;
+    if (rcdSet == null) {
+      rcdSet = (SetEnumValue) this.toSetEnum();
+      rcdSet.deepNormalize();
+      this.rcdSet = rcdSet;
     }
-    else if (this.rcdSet == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.rcdSet == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.rcdSet == SetEnumValue.DummyEnum) { this.rcdSet = val; }
-      }
-    }
+    return rcdSet;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.rcdSet != null && this.rcdSet != SetEnumValue.DummyEnum) {
-        return this.rcdSet;
+      final SetEnumValue rcdSet = this.rcdSet;
+      if (rcdSet != null) {
+        return rcdSet;
       }
+      // Not this.isNormalized(), which reads the cache that another worker may
+      // publish during the enumeration below.
+      final boolean isNorm = this.valuesNormalized();
       ValueVec vals = new ValueVec();
       ValueEnumeration Enum = this.elements();
       Value elem;
@@ -364,36 +391,40 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
         vals.addElement(elem);
       }
       if (coverage) {cm.incSecondary(vals.size());}
-      return new SetEnumValue(vals, this.isNormalized(), cm);
+      return new SetEnumValue(vals, isNorm, cm);
   }
 
   @Override
   public final void write(final IValueOutputStream vos) throws IOException {
-	  rcdSet.write(vos);
+	  convertAndCache().write(vos);
   }
 
   /* The string representation of the value. */
   @Override
   public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
     try {
-      boolean unlazy = TLCGlobals.expand;
+      Value val = null;
       try {
-        if (unlazy) {
+        if (TLCGlobals.expand) {
           long sz = 1;
           for (int i = 0; i < this.values.length; i++) {
-            sz *= this.values[i].size();
-            if (sz < -2147483648 || sz > 2147483647) {
-              unlazy = false;
+            final int fsz = this.values[i].size();
+            if (fsz == 0) {
+              sz = 0;
               break;
             }
+            if (sz <= 2147483647) {
+              sz *= fsz;
+            }
           }
-          unlazy = sz < TLCGlobals.enumBound;
+          if (sz < TLCGlobals.enumBound) {
+            val = this.toSetEnum();
+          }
         }
       }
-      catch (Throwable e) { if (swallow) unlazy = false; else throw e; }
+      catch (Throwable e) { if (!swallow) throw e; }
 
-      if (unlazy) {
-        Value val = this.toSetEnum();
+      if (val != null) {
         return val.toString(sb, offset, swallow);
       }
       else {
@@ -421,10 +452,16 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final ValueEnumeration elements() {
     try {
-      if (this.rcdSet == null || this.rcdSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue rcdSet = this.rcdSet;
+      if (rcdSet == null) {
+        // [l1 : v1, ..., ln : vn] = {} <=> \E i : vi = {}, which decides emptiness
+        // without the enumeration of v1..vi that Enumerator below needs.
+        if (this.isEmpty()) {
+          return EMPTY_ENUMERATION;
+        }
         return new Enumerator();
       }
-      return this.rcdSet.elements();
+      return rcdSet.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -494,88 +531,26 @@ public class SetOfRcdsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   }
 
 	@Override
-	protected tlc2.value.impl.SetOfFcnsOrRcdsValue.SubsetEnumerator getSubsetEnumerator(int k, int n) {
-		return new SubsetEnumerator(k, n);
+	protected Product product() {
+		return new RcdProduct();
 	}
-	
-	class SubsetEnumerator extends SetOfFcnsOrRcdsValue.SubsetEnumerator {
-		
-		private final SetEnumValue[] convert;
-		private final int[] rescaleBy;
 
-		SubsetEnumerator(final int k, final int n) {
-			super(k, n);
-			
-			convert = new SetEnumValue[values.length];
-			rescaleBy = new int[values.length];
-			
-			int numElems = 1; // 1 to avoid div by zero in elementAt
-			for (int i = values.length - 1; i >= 0; i--) {
-				convert[i] = (SetEnumValue) values[i].toSetEnum();
-				rescaleBy[i] = numElems;
-				numElems *= convert[i].elems.size();
+	final class RcdProduct extends Product {
+
+		// [h_1: S_1, ..., h_n: S_n] is the product of one set per field, i.e. the radix
+		// of a digit is the cardinality of the field set it belongs to.
+		@Override
+		SetEnumValue[] constituents() {
+			final SetEnumValue[] constituents = new SetEnumValue[values.length];
+			for (int i = 0; i < values.length; i++) {
+				constituents[i] = (SetEnumValue) values[i].toSetEnum();
 			}
+			return constituents;
 		}
 
 		@Override
-        protected RecordValue elementAt(final int idx) {
-			assert 0 <= idx && idx < size();
-			
-			final Value[] val = new Value[names.length];
-			for (int i = 0; i < val.length; i++) {
-				final SetEnumValue sev = convert[i];
-				final int mod = sev.elems.size();
-				
-				final int rescaledIdx = (int) Math.floor(idx / rescaleBy[i]);
-				final int elementAt = rescaledIdx % mod;
-				
-				val[i] = sev.elems.elementAt(elementAt);
-			}
-			return new RecordValue(names, val, false, cm);
-		}
-	}
-	
-	@Override
-	protected BigIntegerSubsetEnumerator getBigSubsetEnumerator(int k) {
-		return new BigIntegerSubsetEnumerator(k);
-	}
-	
-	class BigIntegerSubsetEnumerator extends SetOfFcnsOrRcdsValue.BigIntegerSubsetEnumerator {
-		
-		private final SetEnumValue[] convert;
-		private final BigInteger[] rescaleBy;
-		
-		public BigIntegerSubsetEnumerator(final int k) {
-			super(k);
-			
-			convert = new SetEnumValue[values.length];
-			rescaleBy = new BigInteger[values.length];
-			
-			BigInteger numElems = BigInteger.ONE; // 1 to avoid div by zero in elementAt
-			for (int i = values.length - 1; i >= 0; i--) {
-				convert[i] = (SetEnumValue) values[i].toSetEnum();
-				rescaleBy[i] = numElems;
-				numElems = numElems.multiply(BigInteger.valueOf(convert[i].elems.size()));
-			}
-			
-			// The size of the (enumerated) SetOfFcnsOrRcdsValue needs BigInteger.
-			this.sz = numElems;
-		}
-
-		@Override
-		protected Value elementAt(final BigInteger idx) {
-			final Value[] val = new Value[names.length];
-			for (int i = 0; i < val.length; i++) {
-				final SetEnumValue sev = convert[i];
-				final int mod = sev.elems.size();
-
-				final BigInteger d = idx.divide(rescaleBy[i]);
-				final BigInteger m = d.mod(BigInteger.valueOf(mod));
-				final int elementAt = m.intValueExact();
-
-				val[i] = sev.elems.elementAt(elementAt);
-			}
-			return new RecordValue(names, val, false, cm);
+		Value elementOf(final Value[] fields) {
+			return new RecordValue(names, fields, false, cm);
 		}
 	}
 }

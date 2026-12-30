@@ -11,10 +11,10 @@ EXTENDS Sequences, Naturals, TLC
     end algorithm
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-688f592294a3ad1b9996ea0f884f9746
-VARIABLES x, y, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "d83e0134" /\ chksum(tla) = "91a9a5f3")
+VARIABLES pc, x, y
 
-vars == << x, y, pc >>
+vars == << pc, x, y >>
 
 Init == (* Global variables *)
         /\ x = 0
@@ -52,5 +52,15 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-e78115b3384d72d09de2ad789d3620a6
+\* END TRANSLATION
+
+AtStepC == pc = "c"
+
+PickTwo == pc = "b" /\ y' = 2
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["AtStepC"] = 2
+       /\ p["PickTwo"] = 1
+
 =============================================================================

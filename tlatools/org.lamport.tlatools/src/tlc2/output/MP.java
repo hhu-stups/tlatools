@@ -1,12 +1,17 @@
+// Copyright (c) 2025, Oracle and/or its affiliates.
+
 package tlc2.output;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.text.DecimalFormat;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.HashSet;
 
+import tla2sany.semantic.ErrorCode;
 import tlc2.TLCGlobals;
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateInfo;
@@ -17,7 +22,6 @@ import util.Assert.TLCRuntimeException;
 import util.DebugPrinter;
 import util.Set;
 import util.TLAConstants;
-import util.TLAFlightRecorder;
 import util.ToolIO;
 
 /**
@@ -210,8 +214,18 @@ public class MP
 	private static BroadcastMessagePrinterRecorder recorder = new BroadcastMessagePrinterRecorder();
     private final Set warningHistory;
     private static final String CONFIG_FILE_ERROR = "TLC found an error in the configuration file at line %1%\n";
-    private static final SimpleDateFormat SDF = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss"); //$NON-NLS-1$ 
-	private static final DecimalFormat df = new DecimalFormat("###,###.###");
+    // Thread-safe date/number formatting to avoid races across worker threads.
+    private static final DateTimeFormatter SDF = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    		.withZone(ZoneId.systemDefault()); //$NON-NLS-1$
+	private static final ThreadLocal<DecimalFormat> DF = ThreadLocal.withInitial(() -> new DecimalFormat("###,###.###"));
+
+    // TLC-range message codes
+	private static final java.util.Set<Integer> TLC_SUPPRESSED = new HashSet<>();
+	private static final java.util.Set<Integer> TLC_MESSAGES_AS_ERRORS = new HashSet<>();
+
+    // SANY-range message codes
+	private static final java.util.Set<ErrorCode> SANY_SUPPRESSED = new HashSet<>();
+	private static final java.util.Set<ErrorCode> SANY_MESSAGES_AS_ERRORS = new HashSet<>();
 	
 	/**
 	 * By default, do not run in debug mode which means full stack traces do not
@@ -227,6 +241,98 @@ public class MP
     static
     {
         instance = new MP();
+    }
+    
+    public static boolean isSuppressed(int messageCode) {
+    	return TLC_SUPPRESSED.contains(messageCode);
+    }
+
+    /**
+     * Adds all codes in {@code codes} to the suppressed set. TLC messages whose
+     * code is suppressed are never printed to the console, though they are
+     * still recorded by the {@link BroadcastMessagePrinterRecorder}.
+     */
+    public static void addTlcSuppressed(java.util.Collection<Integer> codes) {
+        TLC_SUPPRESSED.addAll(codes);
+    }
+
+    /**
+     * Returns an unmodifiable view of the set of currently suppressed message
+     * codes. Populated by the {@code -suppressMessages} CLI flag.
+     */
+    public static java.util.Set<Integer> getTlcSuppressedCodes() {
+        return java.util.Collections.unmodifiableSet(TLC_SUPPRESSED);
+    }
+
+    /**
+     * Adds all codes in {@code codes} to the messages-as-errors set. When
+     * {@link #printWarning} is called for a code in this set it causes TLC to 
+     * abort with the associated error code.
+     */
+    public static void addTlcMessagesAsErrors(java.util.Collection<Integer> codes) {
+        TLC_MESSAGES_AS_ERRORS.addAll(codes);
+    }
+
+    /**
+     * Returns {@code true} if messages with {@code messageCode} should be
+     * elevated to errors (i.e. the code was registered via
+     * {@link #addTlcMessagesAsErrors}).
+     */
+    public static boolean isTlcMessageAsError(int messageCode) {
+        return TLC_MESSAGES_AS_ERRORS.contains(messageCode);
+    }
+
+    /**
+     * Returns an unmodifiable view of the set of codes that are currently
+     * configured to be treated as errors. Populated by the
+     * {@code -messagesAsErrors} CLI flag.
+     */
+    public static java.util.Set<Integer> getTlcMessagesAsErrorCodes() {
+        return java.util.Collections.unmodifiableSet(TLC_MESSAGES_AS_ERRORS);
+    }
+
+    /**
+     * Returns an unmodifiable view of the set of currently suppressed SANY
+     * message codes. Populated by the {@code -suppressMessages} CLI flag.
+     */
+    public static java.util.Set<ErrorCode> getSanySuppressedCodes() {
+        return java.util.Collections.unmodifiableSet(SANY_SUPPRESSED);
+    }
+
+    /**
+     * Returns an unmodifiable view of the set of SANY-range codes that are currently
+     * configured to be treated as errors. Populated by the
+     * {@code -messagesAsErrors} CLI flag.
+     */
+    public static java.util.Set<ErrorCode> getSanyMessagesAsErrorCodes() {
+        return java.util.Collections.unmodifiableSet(SANY_MESSAGES_AS_ERRORS);
+    }
+
+    /**
+     * Adds all SANY-range codes in {@code codes} to the suppressed set. Messages whose
+     * code is suppressed are never printed to the console.
+     */
+    public static void addSanySuppressed(java.util.Collection<ErrorCode> codes) {
+        SANY_SUPPRESSED.addAll(codes);
+    }
+
+    /**
+     * Adds all SANY-range codes in {@code codes} to the messages-as-error set.
+     */
+    public static void addSanyMessagesAsErrors(java.util.Collection<ErrorCode> codes) {
+        SANY_MESSAGES_AS_ERRORS.addAll(codes);
+    }
+
+    /**
+     * Clears all per-code message controls ({@link #TLC_SUPPRESSED}, {@link #TLC_MESSAGES_AS_ERRORS},
+     * {@link #SANY_SUPPRESSED}, and {@link #SANY_MESSAGES_AS_ERRORS}).  Intended for use by tests 
+     * to restore MP to a clean state between test cases.
+     */
+     static void resetMessageControl() {
+        TLC_SUPPRESSED.clear();
+        TLC_MESSAGES_AS_ERRORS.clear();
+        SANY_SUPPRESSED.clear();
+        SANY_MESSAGES_AS_ERRORS.clear();
     }
 
     /**
@@ -354,7 +460,11 @@ public class MP
             b.append("Out Of Memory. There are probably too many initial states.");
             break;
         case EC.SYSTEM_ERROR_READING_POOL:
-            b.append("when reading the disk (StatePoolReader.run):\n%1%");
+            if (parameters.length == 2) {
+                b.append("when reading pool file %2% (StatePoolReader.run):\n%1%");
+            } else {
+                b.append("when reading the disk (StatePoolReader.run):\n%1%");
+            }
             break;
 
         case EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT:
@@ -417,6 +527,13 @@ public class MP
         case EC.SYSTEM_METADIR_CREATION_ERROR:
             b.append("TLC could not make a directory %1% for the disk files it needs to write.");
             break;
+		case EC.SYSTEM_FINGERPRINT_OVERFLOW_ERROR:
+			b.append(
+					"The requested fingerprint set size is too large, which could result in precision "
+					+ "or overflow errors. To resolve this, either increase the fingerprint size to "
+					+ "the next power of two (ensuring safe bit-shifting) or adjust the fpbits "
+					+ "parameter to a higher value.");
+			break;
         /* ----------------------------------------------------------------- */
         case EC.WRONG_COMMANDLINE_PARAMS_TLC:
             b.append("%1%\nUsage: java tlc2.TLC [-help] [-option] inputfile");
@@ -459,6 +576,18 @@ public class MP
         case EC.TLC_ASSUMPTION_FALSE:
             b.append("Assumption %1% is false.");
             break;
+        case EC.TLC_POSTCONDITION_FALSE:
+            b.append("Postcondition %1% at %2% is false.");
+            break;
+        case EC.TLC_POSSIBLE_UNWITNESSED:
+            b.append("The _POSSIBLE predicate %1% at %2% was never witnessed.\n"
+                    + "Others may be unwitnessed too; only witnessed predicates appear with a\n"
+                    + "non-zero count in the record printed above.\n"
+                    + "See https://explain.tlapl.us/possible-conditions for additional details.");
+            break;
+        case EC.TLC_POSTCONDITION_EVALUATION_ERROR:
+            b.append("Evaluating postcondition %1% at %2% failed.\n%3%");
+            break;
         case EC.TLC_SANY_START:
             b.append("Starting SANY...");
             break;
@@ -484,10 +613,10 @@ public class MP
         case EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT:
 			if (parameters.length == 3) {
 				b.append(
-						"Successor state is not completely specified by action %1% of the next-state relation. The following variable%2% not assigned: %3%.\n");
+						"Successor state is not completely specified by action %1% of the next-state relation. The following variable%2% not defined: %3%.\n");
 			} else if (parameters.length == 2) {
 				b.append(
-						"Successor state is not completely specified by the next-state action. The following variable%1% not assigned: %2%.\n");
+						"Successor state is not completely specified by the next-state action. The following variable%1% not defined: %2%.\n");
 			} else {
 				b.append("Successor state is not completely specified by the next-state action.\n");
 			}
@@ -496,12 +625,19 @@ public class MP
             b.append("Invariant %1% is violated.");
             break;
         case EC.TLC_INVARIANT_VIOLATED_LEVEL:
-        	b.append("The invariant %1% is not a state predicate (one with no primes or temporal operators).");
+            b.append("The invariant %1% is not a state predicate (one with no primes or temporal operators).\n"
+                    + "To check a temporal formula, use PROPERTY %1% instead.");
         	if (parameters.length > 1) {
         		b.append("\nNote that a bug can cause TLC to incorrectly report this error.\n"
         				+ "If you believe your TLA+ or PlusCal specification to be correct,\n"
         				+ "please check if this bug described in LevelNode.java starting at line 590ff affects you.");
         	}
+            break;
+        case EC.TLC_INVARIANT_CONSTANT_LEVEL:
+		b.append(
+				"The invariant %1% is a constant-level formula (i.e., it contains no variables, primes, or temporal operators) and evaluates to %2%. "
+				+ "To assert constant-level formulas in your spec, use ASSUME ConstInv. If you optionally want to give the assumption a name, write ASSUME YourAssumption == ConstInv instead. "
+				+ "See https://explain.tlapl.us/assumptions-and-invariants for additional details.");
             break;
 
         case EC.TLC_INVARIANT_EVALUATION_FAILED:
@@ -533,7 +669,25 @@ public class MP
             b.append("The following behavior constitutes a counter-example:\n");
             break;
         case EC.TLC_TEMPORAL_PROPERTY_VIOLATED:
-            b.append("Temporal properties were violated.\n");
+			if (parameters.length > 1) {
+				b.append("Temporal properties ");
+				for (int i = 1; i <= parameters.length; i++) {
+					if (i > 1 && i < parameters.length) {
+						b.append(", ");
+					} else if (i == parameters.length) {
+						b.append(parameters.length == 2 ? " and " : ", and ");
+					}
+					b.append("%" + i + "%");
+				}
+				b.append(" were violated.\n");
+			} else if (parameters.length == 1) {
+				b.append("Temporal property %1% was violated.\n");
+			} else {
+				// With issue https://github.com/tlaplus/tlaplus/issues/641 addressed, this
+				// branch should no longer be needed. It is kept as a precaution in case the fix
+				// is incomplete, to avoid crashes occurring before TLC emits a counterexample.
+				b.append("Temporal properties were violated.\n");
+			}
             break;
 
         // this is a TLC bug
@@ -564,6 +718,10 @@ public class MP
 
         case EC.TLC_NO_STATES_SATISFYING_INIT:
             b.append("There is no state satisfying the initial state predicate.");
+            break;
+            
+        case EC.TLC_NO_STATES_SATISFYING_INIT_AND_CONSTRAINT:
+            b.append("There is no state satisfying the initial state predicate and the state-constraint(s).");
             break;
 
         case EC.TLC_STRING_MODULE_NOT_FOUND:
@@ -846,6 +1004,10 @@ public class MP
         case EC.TLC_LIVE_IMPLIED:
             b.append("Implied-temporal checking--satisfiability problem has %1% branches.");
             break;
+        case EC.TLC_LIVE_IMPLIED_DEBUG:
+			b.append(
+					"Implied-temporal checking--branch of satisfiable problem has %1% possible error model(s), %2% promise(s), %3% state check(s), %4% action check(s), and a tableau with %5% node(s).");
+            break;
         case EC.TLC_LIVE_CANNOT_HANDLE_FORMULA:
         	if (parameters.length > 1) {
         		b.append("TLC cannot handle the temporal formula %1%:\n%2%");
@@ -871,6 +1033,37 @@ public class MP
         case EC.TLC_LIVE_FORMULA_TAUTOLOGY:
             b.append("Temporal formula is a tautology (its negation is unsatisfiable).");
             break;
+        case EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY:
+            b.append("Implied-temporal checking is a tautology.\n"
+            		+ "The temporal formula %1% at %2% equals\n"
+            		+ "the fairness constraints of the behavior specification %3% at %4%.\n"
+            		+ "Therefore, checking whether %3% => %1% using TLC will never result in a violation of %1%.");
+            break;
+		case EC.TLC_LIVE_FORMULA_STATE_LEVEL:
+			b.append(
+					"The formula %1% is a state-level formula, but it was used as a PROPERTY (or PROPERTIES), "
+					+ "where a temporal formula is typically expected. State-level formulas used as PROPERTY "
+					+ "or PROPERTIES are only checked in the initial state. To verify that the formula %1% "
+					+ "holds in all states of every behavior, use INVARIANT %1% instead. Alternatively, "
+					+ "applying the \"always\" temporal operator ([]) to the state-level formula %1% changes it "
+					+ "into a temporal formula, asserting that %1% holds in all states of every behavior. "
+					+ "See https://explain.tlapl.us/invariants-and-properties for additional details.");
+			break;
+		case EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY:
+			b.append(
+					"The stuttering counterexample above may be caused by the absence of a behavior specification "
+					+ "(SPECIFICATION). Only INIT and NEXT have been provided, so TLC permits infinite stuttering. "
+					+ "To rule out such counterexamples, use SPECIFICATION Spec, with Spec asserting a suitable fairness "
+					+ "constraint (compare Chapter 8, page 87ff of Specifying Systems at "
+					+ "https://lamport.azurewebsites.net/tla/book.html).");
+			break;
+		case EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY:
+			b.append(
+					"The stuttering counterexample above may be caused by the absence of a fairness constraint "
+					+ "in the behavior specification %1% defined at %2%. To rule out such counterexamples, conjoin a "
+					+ "suitable fairness constraint to %1% (compare Chapter 8, page 87ff of Specifying Systems at "
+					+ "https://lamport.azurewebsites.net/tla/book.html).");
+			break;
 
         case EC.TLC_EXPECTED_VALUE:
             b.append("TLC expected a %1% value, but did not find one. %2%");
@@ -910,7 +1103,7 @@ public class MP
             break;
 
         case EC.TLC_ARGUMENT_MISMATCH:
-            b.append("Argument mismatch in operator application.%1");
+            b.append("Argument mismatch in operator application.\n%1%");
             break;
 
         case EC.TLC_TOO_MNY_POSSIBLE_STATES:
@@ -997,7 +1190,7 @@ public class MP
      		b.append(" (%4% %5% %6%, %7% %8% %9%).");
             break;
         case EC.TLC_MODE_SIMU:
-            b.append("Running Random Simulation with seed %1% with %2% worker%3% on %4% cores with %11%MB heap and %12%MB offheap memory");
+            b.append("Running %14% Simulation with seed %1% with %2% worker%3% on %4% cores with %11%MB heap and %12%MB offheap memory");
             if (!"".equals(parameters[12])) {
             	b.append(" [pid: %13%]");
             } else {
@@ -1066,6 +1259,25 @@ public class MP
         case EC.TLC_CHECKPOINT_RECOVER_END_DFID:
             b.append("Recovery completed. %1% states examined.");
             break;
+        case EC.TLC_CHECKPOINT_RECOVER_SETTINGS_MISMATCH:
+            b.append("Recovering this checkpoint with different settings can produce inconsistent state counts and counterexamples with missing or incorrect states. Results may be unreliable.\n"
+                    + "The checkpoint was created with -seed %1% -fp %2% -workers %3% (fingerprint %4%).\n"
+                    + "This run is using -seed %5% -fp %6% -workers %7% (fingerprint %8%).\n"
+                    + "Changed: %9%.\n"
+                    + "To match the checkpoint, rerun with -seed %1% -fp %2% -workers %3%.\n"
+                    + "Recovery will continue with the current settings at your own risk.");
+            break;
+        case EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE:
+            b.append("Checkpoint settings metadata could not be verified (%1%). Results may be unreliable. States may be skipped and counterexamples may contain missing or incorrect states.\n"
+                    + "The metadata is truncated or malformed, so TLC cannot confirm that -seed, -fp, and -workers match the checkpoint.\n"
+                    + "Recovery will continue with the current settings at your own risk.");
+            break;
+        case EC.TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH:
+            b.append("This checkpoint was created by TLC revision %1%, but this run is TLC revision %2%. "
+                    + "Recovering a checkpoint with a different TLC version is not supported: "
+                    + "states may be skipped and counterexamples may contain missing or incorrect states.\n"
+                    + "Recovery will continue with this TLC version at your own risk.");
+            break;
 
         case EC.TLC_STATS:
             b.append("%1% states generated, %2% distinct states found, %3% states left on queue.");
@@ -1114,13 +1326,16 @@ public class MP
             break;
 
         case EC.TLC_COVERAGE_START:
-            b.append("The coverage statistics at " + now());
+            b.append("The coverage statistics at " + now() + " (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).");
             break;
         case EC.TLC_COVERAGE_VALUE:
             b.append("  %1%: %2%");
             break;
         case EC.TLC_COVERAGE_VALUE_COST:
             b.append("  %1%: %2%:%3%");
+            break;
+        case EC.TLC_COVERAGE_VAR:
+       		b.append("<%1% %2%>: %3%");
             break;
         case EC.TLC_COVERAGE_INIT:
        		b.append("%1%: %2%:%3%");
@@ -1187,17 +1402,13 @@ public class MP
         case EC.TLC_CONFIG_ID_HAS_VALUE:
             b.append("The %1% of %2% is equal to %3%");
             break;
+        case EC.TLC_CONFIG_THEOREM_NOT_CHECKABLE:
+            b.append("The %1% %2% is a theorem that TLC cannot check."
+                    + "\nTLC checks a theorem only as a property of the form Spec => P, where Spec is the SPECIFICATION."
+                    + "\nFor any other theorem, TLC would check only that it holds of the behaviors of Spec, not that it is valid.");
+            break;
         case EC.TLC_CONFIG_MISSING_INIT:
-            b.append("The configuration file did not specify the initial state predicate." +
-                     // The below part of the error message was added by LL on 15 Nov 2012
-            		 //
-            		 //	ldq, 13 Feb 2020: I don't think this is semantically correct; I receive
-                     //			no errors when defining a specification that references
-            		 //			a formula which is a parameterized INSTANCE. I *do* receive
-                     //			such an error when that formula is being constrained via
-            		 //			the temporal existential qualifier.
-                     "\nCan also be caused by trying to run TLC on a specification from" +
-                     "\na module imported with a parameterized INSTANCE statement.");
+            b.append("The configuration file did not specify the initial state predicate.");
             break;
         case EC.TLC_CONFIG_MISSING_NEXT:
             b.append("The configuration file did not specify the next state predicate.");
@@ -1232,6 +1443,28 @@ public class MP
                     + "\nbut TLC can only handle behaviors of length up to 65535 states. The last\n"
                     + "state in the behavior is:\n%1%");
         	break;
+        case EC.TLC_CONFIG_PROPERTY_ACTION_LEVEL_SQUARE_A_SUB_V:
+            b.append("The formula %1% at %2% is an action-level formula (i.e., it contains no temporal operators). "
+            		+ "Only temporal-level (or state-level) formulas are allowed under PROPERTY or PROPERTIES. "
+            		+ "To check that action %1% holds in *every* step of the behavior, define a temporal property "
+            		+ "by applying the \"always\" temporal operator ([]) to the formula at %2% (compare page 90 of "
+            		+ "Specifying Systems at https://lamport.azurewebsites.net/tla/book.html).");
+            break;
+        case EC.TLC_CONFIG_PROPERTY_ACTION_LEVEL_ANGLE_A_SUB_V:
+            b.append("The formula %1% at %2% is an action-level formula (i.e., it contains no temporal operators). "
+            		+ "Only temporal-level (or state-level) formulas are allowed under PROPERTY or PROPERTIES. "
+            		+ "To check that infinitely many %1% steps occur, define a temporal property by applying "
+            		+ "the \"always eventually\" temporal operator combination ([]<>) to the formula at "
+            		+ "%2% (compare page 91 of Specifying Systems at https://lamport.azurewebsites.net/tla/book.html).");
+            break;
+        case EC.TLC_CONFIG_PROPERTY_ACTION_LEVEL:
+            b.append("The formula %1% at %2% is an action-level formula (i.e., it contains no temporal operators). "
+            		+ "Only temporal-level (or state-level) formulas are allowed under PROPERTY or PROPERTIES. "
+            		+ "To check that action %1% holds in *every* step of the behavior, define a temporal property: "
+            		+ "Let A be the formula at %2%; rewrite A as [][A]_v, where v is a state function (typically "
+            		+ "the tuple of variables) (compare page 90 of Specifying Systems at "
+            		+ "https://lamport.azurewebsites.net/tla/book.html).");
+            break;
         case EC.TLC_CONFIG_PROPERTY_NOT_CORRECTLY_DEFINED:
             b.append("The property %1% is not correctly defined.");
             break;
@@ -1310,6 +1543,10 @@ public class MP
         case EC.CFG_EXPECTED_SYMBOL:
             b.append(CONFIG_FILE_ERROR);
             b.append("It was expecting %2%, but did not find it.");
+            break;
+
+        case EC.CFG_LEXICAL_ERROR:
+            b.append("TLC found an error in the configuration file:\n%1%");
             break;
         case EC.CFG_ERROR_READING_FILE:
             b.append("TLC encountered the following error when trying to read the configuration file %1%:\n%2%");
@@ -1605,9 +1842,9 @@ public class MP
     	recorder.record(errorCode, (Object[]) parameters);
         DebugPrinter.print("entering printMessage(int, String[]) with errorCode " + errorCode); //$NON-NLS-1$
         // write the output
-		ToolIO.out.println(getMessage(NONE, errorCode, parameters));
-		// Don't log the start and end markers when in -tool mode.
-		TLAFlightRecorder.message(getMessage0(NONE, errorCode, parameters));
+    	if (!isSuppressed(errorCode)) {
+    		ToolIO.out.println(getMessage(NONE, errorCode, parameters));
+    	}
         DebugPrinter.print("leaving printError(int, String[]) with errorCode "); //$NON-NLS-1$
     }
 
@@ -1616,7 +1853,9 @@ public class MP
     		recorder.record(tre.errorCode, (Object[]) new Object[] {tre});
     		DebugPrinter.print("entering printTLCRuntimeException(TLCRuntimeException) with errorCode " + tre.errorCode); //$NON-NLS-1$
     		// write the output
-    		ToolIO.out.println(getMessage(ERROR, tre.errorCode, tre.parameters));
+        	if (!isSuppressed(tre.errorCode)) {
+        		ToolIO.out.println(getMessage(ERROR, tre.errorCode, tre.parameters));
+        	}
     		DebugPrinter.print("leaving printTLCRuntimeException(TLCRuntimeException) with errorCode "); //$NON-NLS-1$
     	} else {
     		// Legacy code path except actual errorCode instead of EC.General.
@@ -1629,17 +1868,21 @@ public class MP
      * Prints the state
      * @param parameters
      */
-    public static void printState(int code, String[] parameters, TLCState state, int num)
+    public static String printState(int code, String[] parameters, TLCState state, int num)
     {
-        printState(code, parameters, new TLCStateInfo(state, num), num);
+        return printState(code, parameters, new TLCStateInfo(state, num), num);
     }
     
-    public static void printState(int code, String[] parameters, TLCStateInfo stateInfo, int num)
+    public static String printState(int code, String[] parameters, TLCStateInfo stateInfo, int num)
     {
 		recorder.record(code, stateInfo, num);
         DebugPrinter.print("entering printState(String[])"); //$NON-NLS-1$
-        ToolIO.out.println(getMessage(STATE, code, parameters));
+        final String message = getMessage(STATE, code, parameters);
+    	if (!isSuppressed(code)) {
+    		ToolIO.out.println(message);
+    	}
         DebugPrinter.print("leaving printState(String[])"); //$NON-NLS-1$
+        return message;
     }
 
     /**
@@ -1653,7 +1896,9 @@ public class MP
     	recorder.record(errorCode, (Object[]) parameters);
         DebugPrinter.print("entering printTLCBug(int, String[]) with errorCode " + errorCode); //$NON-NLS-1$
         // write the output
-        ToolIO.out.println(getMessage(TLCBUG, errorCode, parameters));
+    	if (!isSuppressed(errorCode)) {
+    		ToolIO.out.println(getMessage(TLCBUG, errorCode, parameters));
+    	}
         DebugPrinter.print("leaving printTLCBug(int, String[])"); //$NON-NLS-1$
     }
 
@@ -1678,7 +1923,7 @@ public class MP
      */
     public static void printWarning(int errorCode, String... parameters)
     {
-    	if (Boolean.getBoolean(MP.class.getName() + ".warning2error")) {
+    	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, parameters);
     	}
     	recorder.record(errorCode, (Object[]) parameters);
@@ -1692,7 +1937,9 @@ public class MP
             if (instance.warningHistory.put(message) == null)
             {
                 // print it
-                ToolIO.out.println(message);
+            	if (!isSuppressed(errorCode)) {
+            		ToolIO.out.println(message);
+            	}
             }
         }
         DebugPrinter.print("leaving printWarning(int, String[])"); //$NON-NLS-1$
@@ -1705,7 +1952,7 @@ public class MP
      */
     public static void printWarning(int errorCode, String parameters, Throwable e)
     {
-    	if (Boolean.getBoolean(MP.class.getName() + ".warning2error")) {
+    	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, e);
     	}
     	recorder.record(errorCode, parameters, e);
@@ -1719,7 +1966,9 @@ public class MP
             if (instance.warningHistory.put(message) == null)
             {
                 // print it
-                ToolIO.out.println(message);
+            	if (!isSuppressed(errorCode)) {
+            		ToolIO.out.println(message);
+            	}
             }
             DebugPrinter.print("printing stacktrace in printError(int, Throwable, boolean)"); //$NON-NLS-1$
             e.printStackTrace(ToolIO.out);
@@ -1757,14 +2006,8 @@ public class MP
             }
             placeHolder = "%" + (i + 1) + "%"; //$NON-NLS-1$ //$NON-NLS-2$
             placeHolderPosition = buffer.indexOf(placeHolder);
-            if (placeHolderPosition != -1)
-            {
+            while ((placeHolderPosition = buffer.indexOf(placeHolder)) != -1) {
                 buffer.replace(placeHolderPosition, placeHolderPosition + placeHolder.length(), parameters[i]);
-            } else
-            {
-                // the place holder is not found
-                // stop processing
-                break;
             }
         }
 
@@ -1795,10 +2038,10 @@ public class MP
 			// multiple executions.
     		return "NOW";
     	}
-		return SDF.format(new Date());
+		return SDF.format(Instant.now());
 	}
 
 	public static String format(final long l) {
-		return df.format(l);
+		return DF.get().format(l);
 	}
 }

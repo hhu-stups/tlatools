@@ -34,7 +34,7 @@
 			<plugin>
 				<groupId>org.jacoco</groupId>
 				<artifactId>jacoco-maven-plugin</artifactId>
-				<version>0.8.3</version>
+				<version>0.8.15</version>
 				<executions>
 					<execution>
 						<goals>
@@ -52,11 +52,6 @@
 	        <groupId>org.eclipse.tycho</groupId>
 	        <artifactId>tycho-compiler-plugin</artifactId>
 	        <version>${tycho-version}</version>
-	        <configuration>
-	          <excludeResources>
-	            <exludeResource>**/*.aj</exludeResource>
-	          </excludeResources>
-	        </configuration>
 	      </plugin>
 		</plugins>
 	</build>

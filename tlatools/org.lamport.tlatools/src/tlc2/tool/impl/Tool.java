@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2022, 2023, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Thu  2 Aug 2007 at 10:25:48 PST by lamport
 //      modified on Fri Jan  4 22:46:57 PST 2002 by yuanyu
@@ -7,8 +8,11 @@
 package tlc2.tool.impl;
 
 import java.io.File;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.semantic.APSubstInNode;
@@ -16,9 +20,8 @@ import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.LabelNode;
-import tla2sany.semantic.LetInNode;
-import tla2sany.semantic.LevelConstants;
 import tla2sany.semantic.LevelNode;
+import tla2sany.semantic.LetInNode;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDeclNode;
@@ -42,6 +45,8 @@ import tlc2.tool.IContextEnumerator;
 import tlc2.tool.INextStateFunctor;
 import tlc2.tool.IStateFunctor;
 import tlc2.tool.ITool;
+import tlc2.tool.PossibleAction;
+import tlc2.tool.Specs;
 import tlc2.tool.StateVec;
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateFun;
@@ -60,18 +65,17 @@ import tlc2.value.IMVPerm;
 import tlc2.value.IValue;
 import tlc2.value.ValueConstants;
 import tlc2.value.Values;
-import tlc2.value.impl.Applicable;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.Enumerable;
 import tlc2.value.impl.Enumerable.Ordering;
-import tlc2.value.impl.EvaluatingValue;
 import tlc2.value.impl.FcnLambdaValue;
 import tlc2.value.impl.FcnParams;
 import tlc2.value.impl.FcnRcdValue;
+import tlc2.value.impl.FunctionValue;
+import tlc2.value.impl.IntValue;
 import tlc2.value.impl.LazyValue;
 import tlc2.value.impl.MVPerm;
 import tlc2.value.impl.MVPerms;
-import tlc2.value.impl.MethodValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.OpLambdaValue;
 import tlc2.value.impl.OpValue;
@@ -112,7 +116,28 @@ public abstract class Tool
     implements ValueConstants, ToolGlobals, ITool
 {
 
-  	public static final String PROBABLISTIC_KEY = Tool.class.getName() + ".probabilistic";
+	
+  	public static final String TLCSTATEMUTEXT_KEY = Tool.class.getName() + "." + TLCStateMutExt.class.getSimpleName();
+
+	/*
+	 * LL: It's probably a good thing that TLC doesn't implement [\cdot] because it
+	 * describes the semicolon in programming languages, and it might encourage
+	 * users to write actions as if they were writing pieces of a program rather
+	 * than formulas. \cdot is weird for the same reason that ENABLED is, because in
+	 * A \cdot B, the primed variables of A and the unprimed variables of B are
+	 * actually (the same) bound variables. This means that substitution doesn't
+	 * distribute over it. Semicolon of programming languages has the same problem,
+	 * and it would complicate showing that one program implements another except
+	 * TLA is the only formalism in which you can say that one program implements
+	 * another.
+	 * 
+	 * Reduction in TLA (with Ernie Cohen) CONCUR'98 Concurrency Theory, David
+	 * Sangiorgi and Robert de Simone editors. Lecture Notes in Computer Science,
+	 * number 1466, (1998), 317-331.
+	 */
+	public static final String CDOT_KEY = Tool.class.getName() + ".cdot";
+	
+  	public static final String PROBABILISTIC_KEY = Tool.class.getName() + ".probabilistic";
     /*
 	 * Prototype, do *not* activate when checking safety or liveness!!!:
 	 * For simulation that is not meant as a substitute of exhaustive checking for too
@@ -132,7 +157,7 @@ public abstract class Tool
 	 * 
 	 * Activate with: -Dtlc2.tool.impl.Tool.probabilistic=true
 	 */
-  private static final boolean PROBABLISTIC = Boolean.getBoolean(PROBABLISTIC_KEY);
+  private static final boolean PROBABILISTIC = Boolean.getBoolean(PROBABILISTIC_KEY);
 
   public enum Mode {
 	  Simulation, MC, MC_DEBUG, Executor;
@@ -154,33 +179,42 @@ public abstract class Tool
   public Tool(String specFile, String configFile, FilenameToStream resolver) {
 	  this(new File(specFile), specFile, configFile, resolver);
   }
+  
+  public Tool(String specFile, String configFile, FilenameToStream resolver, final Map<String, Object> params) {
+	  this(new File(specFile), specFile, configFile, resolver, params);
+  }
 
-  public Tool(String specFile, String configFile, FilenameToStream resolver, Mode mode) {
-	  this(new File(specFile), specFile, configFile, resolver, mode);
+  public Tool(String specFile, String configFile, FilenameToStream resolver, Mode mode, final Map<String, Object> params) {
+	  this(new File(specFile), specFile, configFile, resolver, mode, params);
   }
   
   private Tool(File specDir, String specFile, String configFile, FilenameToStream resolver)
   {
-	  this(specDir.isAbsolute() ? specDir.getParent() : "", specFile, configFile, resolver);
+	  this(specDir.isAbsolute() ? specDir.getParent() : "", specFile, configFile, resolver, new HashMap<>());
   }
   
-  private Tool(File specDir, String specFile, String configFile, FilenameToStream resolver, Mode mode)
+  private Tool(File specDir, String specFile, String configFile, FilenameToStream resolver, final Map<String, Object> params)
   {
-	  this(specDir.isAbsolute() ? specDir.getParent() : "", specFile, configFile, resolver, mode);
+	  this(specDir.isAbsolute() ? specDir.getParent() : "", specFile, configFile, resolver, params);
   }
   
-  public Tool(String specDir, String specFile, String configFile, FilenameToStream resolver)
+  private Tool(File specDir, String specFile, String configFile, FilenameToStream resolver, Mode mode, final Map<String, Object> params)
   {
-	  this(specDir, specFile, configFile, resolver, Mode.MC);
+	  this(specDir.isAbsolute() ? specDir.getParent() : "", specFile, configFile, resolver, mode, params);
   }
   
-  public Tool(String specDir, String specFile, String configFile, FilenameToStream resolver, Mode mode)
+  public Tool(String specDir, String specFile, String configFile, FilenameToStream resolver, final Map<String, Object> params)
   {
-      super(specDir, specFile, configFile, resolver, mode);
+	  this(specDir, specFile, configFile, resolver, Mode.MC, params);
+  }
+  
+  public Tool(String specDir, String specFile, String configFile, FilenameToStream resolver, Mode mode, final Map<String, Object> params)
+  {
+      super(specDir, specFile, configFile, resolver, mode, params);
 
       this.toolMode = mode;
 		// set variables to the static filed in the state
-		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG) {
+		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG || Boolean.getBoolean(TLCSTATEMUTEXT_KEY)) {
 			assert TLCState.Empty instanceof TLCStateMutExt;
 			TLCStateMutExt.setTool(this);
 		} else {
@@ -259,7 +293,7 @@ public abstract class Tool
           this.getActions(next1.getBody(), con, opDefNode, cm);
         }
         else {
-          Action action = new Action(next1, con, opDefNode);
+          Action action = new Action(this, next1, con, opDefNode);
           this.actionVec.addElement(action);
         }
         return;
@@ -274,7 +308,7 @@ public abstract class Tool
             this.getActions(next1.getBody(), con, opDefNode, cm);
           }
           else {
-            Action action = new Action(next1, con, opDefNode);
+            Action action = new Action(this, next1, con, opDefNode);
             this.actionVec.addElement(action);
           }
           return;
@@ -322,6 +356,8 @@ public abstract class Tool
                 IValue aval = this.eval(args[i], con, TLCState.Empty, cm);
                 con1 = con1.cons(formals[i], aval);
               }
+              // Recurse/go deeper if none of the (formal) parameters are of state-level or
+              // higher. In other words, only recurse if the params are constant level.
               this.getActions(opDef.getBody(), con1, opDef, cm);
               return;
             }
@@ -330,7 +366,7 @@ public abstract class Tool
         }
       }
       if (opcode == 0) {
-        Action action = new Action(next, con, (OpDefNode) opNode);
+        Action action = new Action(this, next, con, (OpDefNode) opNode);
         this.actionVec.addElement(action);
         return;
       }
@@ -348,7 +384,7 @@ public abstract class Tool
         	  // \E i \in {} : ...
         	  // \E i \in Nat: FALSE
         	  // ...
-        	  this.actionVec.addElement(new Action(next, con, actionName));
+        	  this.actionVec.addElement(new Action(this, next, con, actionName));
         	  return;
           }
           Context econ;
@@ -359,7 +395,7 @@ public abstract class Tool
 					: "AssertionError when creating Actions. This case should have been handled by Enum.isDone conditional above!";
         }
         catch (Throwable e) {
-          Action action = new Action(next, con, actionName);
+          Action action = new Action(this, next, con, actionName);
           this.actionVec.removeAll(cnt);
           this.actionVec.addElement(action);
         }
@@ -376,7 +412,7 @@ public abstract class Tool
     default:
       {
         // We handle all the other builtin operators here.
-        Action action = new Action(next, con, actionName);
+        Action action = new Action(this, next, con, actionName);
         this.actionVec.addElement(action);
         return;
       }
@@ -397,7 +433,7 @@ public abstract class Tool
   }
 
   @Override
-  public final void getInitStates(IStateFunctor functor) {
+  public void getInitStates(IStateFunctor functor) {
 	  Vect<Action> init = this.getInitStateSpec();
 	  ActionItemList acts = ActionItemListExt.Empty;
       // MAK 09/11/2018: Tail to head iteration order cause the first elem added with
@@ -457,7 +493,7 @@ public abstract class Tool
             Context c1 = c;
             for (int i = 0; i < subs.length; i++) {
               Subst sub = subs[i];
-              c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? sub.getCM() : cm, toolId));
+              c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? cm.getSubst(sub) : cm, toolId));
             }
             this.getInitStates(init1.getBody(), acts, c1, ps, states, cm);
             return;
@@ -493,6 +529,8 @@ public abstract class Tool
 		if (acts.isEmpty()) {
 			if (coverage) {
 				cm.incInvocations();
+			}
+			if (TLCGlobals.Coverage.isActionEnabled()) {
 				cm.getRoot().incInvocations();
 			}
 			states.addElement(ps.copy().setAction(acts.getAction()));
@@ -516,6 +554,7 @@ public abstract class Tool
 						// Increase "states found".
 						cm.getRoot().incSecondary();
 					}
+					this.processUnsatisfied(ps, acts.carPred(), acts.carContext(), states, cm);
 					return;
 				}
 				// Move on to the next action in the ActionItemList.
@@ -572,26 +611,16 @@ public abstract class Tool
 
           if (val instanceof LazyValue) {
             LazyValue lv = (LazyValue)val;
-            if (lv.getValue() == null || lv.isUncachable()) {
+            val = lv.getCachedValue(this, ps, null, EvalControl.Clear);
+            if (val == null) {
               this.getInitStates(lv.expr, acts, lv.con, ps, states, cm);
               return;
             }
-            val = lv.getValue();
           }
 
           Object bval = val;
-          if (alen == 0) {
-            if (val instanceof MethodValue) {
-              bval = ((MethodValue)val).apply(EmptyArgs, EvalControl.Init);
-            } else if (val instanceof EvaluatingValue) {
-              // Allow EvaluatingValue overwrites to have zero arity.
-              bval = ((EvaluatingValue) val).eval(this, args, c, ps, TLCState.Empty, EvalControl.Init, cm);
-            }
-          }
-          else {
-            if (val instanceof OpValue) {
-          	  bval = ((OpValue) val).eval(this, args, c, ps, TLCState.Empty, EvalControl.Init, cm);
-            }
+          if (val instanceof OpValue) {
+            bval = ((OpValue) val).eval(this, args, c, ps, TLCState.Empty, EvalControl.Init, cm);
           }
 
           if (opcode == 0)
@@ -699,22 +728,35 @@ public abstract class Tool
         case OPCODE_fa:     // FcnApply
           {
             Value fval = this.eval(args[0], c, ps, TLCState.Empty, EvalControl.Init, cm);
+            final Value bval;
             if (fval instanceof FcnLambdaValue) {
-              FcnLambdaValue fcn = (FcnLambdaValue)fval;
-              if (fcn.fcnRcd == null) {
-                Context c1 = this.getFcnContext(fcn, args, c, ps, TLCState.Empty, EvalControl.Init, cm);
-                this.getInitStates(fcn.body, acts, c1, ps, states, cm);
-                return;
+              FcnLambdaValue fcn = (FcnLambdaValue) fval;
+              FcnRcdValue rcd = fcn.fcnRcd;
+              if (rcd == null) {
+                Value argVal = this.eval(args[1], c, ps, TLCState.Empty, EvalControl.Init, cm);
+                FcnLambdaValue.ExceptMatch match = fcn.matchExcepts(argVal);
+                if (match.isEmpty()) {
+                  Context c1 = this.getFcnContext(fcn, args, argVal, c);
+                  this.getInitStates(fcn.body, acts, c1, ps, states, cm);
+                  return;
+                }
+                bval = this.evalLazyFcnExcept(fcn, match, args, argVal, c, ps, TLCState.Empty, EvalControl.Init, cm);
               }
-              fval = fcn.fcnRcd;
+              else {
+                Value argVal = this.eval(args[1], c, ps, TLCState.Empty, EvalControl.Init, cm);
+                bval = rcd.apply(argVal, EvalControl.Init);
+              }
             }
-            else if (!(fval instanceof Applicable)) {
+            else if (fval instanceof FunctionValue) {
+              FunctionValue fcn = (FunctionValue) fval;
+              Value argVal = this.eval(args[1], c, ps, TLCState.Empty, EvalControl.Init, cm);
+              bval = fcn.apply(argVal, EvalControl.Init);
+            }
+            else {
               Assert.fail("In computing initial states, a non-function (" +
                           fval.getKindString() + ") was applied as a function.\n" + init, init, c);
+              return;
             }
-            Applicable fcn = (Applicable) fval;
-            Value argVal = this.eval(args[1], c, ps, TLCState.Empty, EvalControl.Init, cm);
-            Value bval = fcn.apply(argVal, EvalControl.Init);
             if (!(bval instanceof BoolValue))
             {
               Assert.fail(EC.TLC_EXPECTED_EXPRESSION_IN_COMPUTING2, new String[] { "initial states", "boolean",
@@ -746,6 +788,40 @@ public abstract class Tool
               }
               else {
                 if (!lval.equals(rval)) {
+                  return;
+                }
+              }
+            }
+            this.getInitStates(acts, ps, states, cm);
+            return;
+          }
+        case OPCODE_subseteq: // x' \subseteq S; code largely adapted from OPCODE_in
+          {
+            SymbolNode var = this.getVar(args[0], c, false, toolId);
+            if (var == null || var.getName().getVarLoc() < 0) {
+              Value bval = this.eval(init, c, ps, TLCState.Empty, EvalControl.Init, cm);
+              if (!((BoolValue)bval).val) {
+                return;
+              }
+            }
+            else {
+              UniqueString varName = var.getName();
+              Value lval = (Value) ps.lookup(varName);
+              Value rset = this.eval(args[1], c, ps, TLCState.Empty, EvalControl.Init, cm);
+              SubsetValue rval = (SubsetValue)setSource(args[1], new SubsetValue(rset, cm));
+              rval = (SubsetValue)setSource(args[1], rval);
+              if (lval == null) {
+                ValueEnumeration Enum = rval.elements();
+                Value elem;
+                while ((elem = Enum.nextElement()) != null) {
+                  ps.bind(varName, elem);
+                  this.getInitStates(acts, ps, states, cm);
+                  ps.unbind(varName);
+                }
+                return;
+              }
+              else {
+                if (!rval.member(lval)) {
                   return;
                 }
               }
@@ -842,7 +918,7 @@ public abstract class Tool
     StateVec nss = new StateVec(0);
     this.getNextStates(action, action.pred, acts, ctx, state, s1.setPredecessor(state).setAction(action), nss, action.cm);
     if (coverage) { action.cm.incInvocations(nss.size()); }
-    if (PROBABLISTIC && nss.size() > 1) {System.err.println("Simulator generated more than one next state");}
+    if (PROBABILISTIC && nss.size() > 1) {System.err.println("Simulator generated more than one next state");}
     return nss;
   }
   
@@ -907,7 +983,7 @@ public abstract class Tool
   	Context c1 = c;
   	for (int i = 0; i < slen; i++) {
   	  Subst sub = subs[i];
-  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? sub.getCM() : cm, toolId));
+  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? cm.getSubst(sub) : cm, toolId));
   	}
   	return this.getNextStates(action, pred1.getBody(), acts, c1, s0, s1, nss, cm);
   }
@@ -997,7 +1073,7 @@ public abstract class Tool
 						  new String[] { "next states", "boolean", bval.toString(), acts.pred.toString() }, pred, c);
 			  }
 			  if (!((BoolValue) bval).val) {
-				  return s1;
+				  return this.processUnsatisfied(s0, action, s1, pred, c, nss, cm);
 			  }
 		  } else if (kind == -2) {
 			  // Identical to default handling below (line 876). Ignored during this optimization.
@@ -1020,6 +1096,17 @@ public abstract class Tool
 	  return s1.copy();
   }
 
+  @ExpectInlined
+  protected TLCState processUnsatisfied(final TLCState ps, final SemanticNode pred, final Context c, IStateFunctor states, CostModel cm) {
+	  return states.addUnsatisfiedState(ps, pred, c);
+  }
+
+  @ExpectInlined
+  protected TLCState processUnsatisfied(final TLCState s0, final Action action, final TLCState s1,
+			final SemanticNode pred, final Context c, final INextStateFunctor nss, final CostModel cm) {
+	return nss.addUnsatisfiedState(s0, action, s1, pred, c);
+  }
+  
   /* getNextStatesAppl */
 
   @ExpectInlined
@@ -1060,10 +1147,10 @@ public abstract class Tool
 
           if (val instanceof LazyValue) {
             final LazyValue lv = (LazyValue)val;
-            if (lv.getValue() == null || lv.isUncachable()) {
+            val = lv.getCachedValue(this, s0, s1, EvalControl.Clear);
+            if (val == null) {
               return this.getNextStates(action, lv.expr, acts, lv.con, s0, s1, nss, lv.cm);
             }
-            val = lv.getValue();
           }
 
           //TODO If all eval/apply in getNextStatesApplEvalAppl would be side-effect free (ie. not mutate args, c, s0,...), 
@@ -1085,17 +1172,8 @@ public abstract class Tool
   
   private final Object getNextStatesApplEvalAppl(final int alen, final ExprOrOpArgNode[] args, final Context c,
 			final TLCState s0, final TLCState s1, final CostModel cm, final Object val) {
-	      if (alen == 0) {
-        if (val instanceof MethodValue) {
-        	return ((MethodValue)val).apply(EmptyArgs, EvalControl.Clear);
-        } else if (val instanceof EvaluatingValue) {
-        	return ((EvaluatingValue)val).eval(this, args, c, s0, s1, EvalControl.Clear, cm);
-       }
-      }
-      else {
-        if (val instanceof OpValue) { // EvaluatingValue sub-class of OpValue!
-       	  return ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Clear, cm);
-        }
+      if (val instanceof OpValue) { // EvaluatingValue sub-class of OpValue!
+        return ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Clear, cm);
       }
       return val;
   }
@@ -1134,7 +1212,7 @@ public abstract class Tool
 	case OPCODE_dl:     // DisjList
 	case OPCODE_lor:
 	  {
-		if (PROBABLISTIC) {
+		if (PROBABILISTIC) {
 			// probabilistic (return after a state has been generated, ordered is randomized)
 			final RandomGenerator rng = TLCGlobals.simulator.getRNG();
 			int index = (int) Math.floor(rng.nextDouble() * alen);
@@ -1157,7 +1235,7 @@ public abstract class Tool
 	  {
 	    SemanticNode body = args[0];
 	    
-	    if (PROBABLISTIC) {
+	    if (PROBABILISTIC) {
 		    // probabilistic (return after a state has been generated, ordered is randomized)
 			final ContextEnumerator Enum = this.contexts(Ordering.RANDOMIZED, pred, c, s0, s1, EvalControl.Clear, cm);
 			Context c1;
@@ -1199,21 +1277,39 @@ public abstract class Tool
 	case OPCODE_fa:     // FcnApply
 	  {
 	    Value fval = this.eval(args[0], c, s0, s1, EvalControl.KeepLazy, cm);
+	    final Value bval;
 	    if (fval instanceof FcnLambdaValue) {
-	      FcnLambdaValue fcn = (FcnLambdaValue)fval;
-	      if (fcn.fcnRcd == null) {
-	        Context c1 = this.getFcnContext(fcn, args, c, s0, s1, EvalControl.Clear, cm);
-	        return this.getNextStates(action, fcn.body, acts, c1, s0, s1, nss, fcn.cm);
+	      FcnLambdaValue fcn = (FcnLambdaValue) fval;
+	      FcnRcdValue rcd = fcn.fcnRcd;
+	      if (rcd == null) {
+	        Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Clear, cm);
+	        if (!(fcn.body instanceof LevelNode)
+	            || Specs.getLevel((LevelNode) fcn.body, fcn.getCon(), false) < LevelNode.ActionLevel) {
+	          bval = fcn.apply(argVal, EvalControl.Clear);
+	        } else {
+	          FcnLambdaValue.ExceptMatch match = fcn.matchExcepts(argVal);
+	          if (match.isEmpty()) {
+	            Context c1 = this.getFcnContext(fcn, args, argVal, c);
+	            return this.getNextStates(action, fcn.body, acts, c1, s0, s1, nss, fcn.cm);
+	          }
+	          bval = this.evalLazyFcnExcept(fcn, match, args, argVal, c, s0, s1, EvalControl.Clear, fcn.cm);
+	        }
 	      }
-	      fval = fcn.fcnRcd;
+	      else {
+	        Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Clear, cm);
+	        bval = rcd.apply(argVal, EvalControl.Clear);
+	      }
 	    }
-	    if (!(fval instanceof Applicable)) {
+	    else if (fval instanceof FunctionValue) {
+	      FunctionValue fcn = (FunctionValue) fval;
+	      Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Clear, cm);
+	      bval = fcn.apply(argVal, EvalControl.Clear);
+	    }
+	    else {
 	      Assert.fail("In computing next states, a non-function (" +
 	                  fval.getKindString() + ") was applied as a function.\n" + pred, pred, c);
+	      return resState;
 	    }
-	    Applicable fcn = (Applicable)fval;
-	    Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Clear, cm);
-	    Value bval = fcn.apply(argVal, EvalControl.Clear);
 	    if (!(bval instanceof BoolValue)) {
 	      Assert.fail(EC.TLC_EXPECTED_EXPRESSION_IN_COMPUTING2, new String[] { "next states", "boolean",
 	              pred.toString() }, args[1], c);
@@ -1257,7 +1353,7 @@ public abstract class Tool
 	case OPCODE_case:   // Case
 	  {
 	    SemanticNode other = null;
-		if (PROBABLISTIC) {
+		if (PROBABILISTIC) {
 			// See Bounded exists above!
 			throw new UnsupportedOperationException(
 							"Probabilistic evaluation of next-state relation not implemented for CASE yet.");
@@ -1312,6 +1408,49 @@ public abstract class Tool
 	    }
 	    return this.getNextStates(action, acts, s0, s1, nss, cm);
 	  }
+	case OPCODE_subseteq: // x' \subseteq S; code largely adapted from OPCODE_in
+	  {
+	    SymbolNode var = this.getPrimedVar(args[0], c, false);
+	    if (var == null) {
+	      Value bval = this.eval(pred, c, s0, s1, EvalControl.Clear, cm);
+	      if (!((BoolValue)bval).val) {
+	        return resState;
+	      }
+	    }
+	    else {
+	      UniqueString varName = var.getName();
+	      Value lval = (Value) s1.lookup(varName);
+	      Value rset = this.eval(args[1], c, s0, s1, EvalControl.Clear, cm);
+	      SubsetValue rval = (SubsetValue)setSource(args[1], new SubsetValue(rset, cm));
+	      if (lval == null) {
+	        if (PROBABILISTIC) {
+	          final ValueEnumeration Enum = rval.elements(Ordering.RANDOMIZED);
+	          Value elem;
+	          while ((elem = Enum.nextElement()) != null) {
+	            resState.bind(varName, elem);
+	            resState = this.getNextStates(action, acts, s0, resState, nss, cm);
+	            resState.unbind(varName);
+	            if (nss.hasStates()) {
+	              return resState;
+	            }
+	          }
+	        }
+
+	        ValueEnumeration Enum = rval.elements();
+	        Value elem;
+	        while ((elem = Enum.nextElement()) != null) {
+	          resState.bind(varName, elem);
+	          resState = this.getNextStates(action, acts, s0, resState, nss, cm);
+	          resState.unbind(varName);
+	        }
+	        return resState;
+	      }
+	      else if (!rval.member(lval)) {
+	        return resState;
+	      }
+	    }
+	    return this.getNextStates(action, acts, s0, s1, nss, cm);
+	  }
 	case OPCODE_in:
 	  {
 	    SymbolNode var = this.getPrimedVar(args[0], c, false);
@@ -1332,7 +1471,7 @@ public abstract class Tool
 	                      " is not enumerable.\n" + pred, pred, c);
 	        }
 	        
-			if (PROBABLISTIC) {
+			if (PROBABILISTIC) {
 				final ValueEnumeration Enum = ((Enumerable)rval).elements(Ordering.RANDOMIZED);
 				Value elem;
 			    while ((elem = Enum.nextElement()) != null) {
@@ -1380,18 +1519,48 @@ public abstract class Tool
 	  }
 	case OPCODE_cdot:
 	  {
-	    Assert.fail("The current version of TLC does not support action composition.", pred, c);
-	    /***
-	    TLCState s01 = TLCStateFun.Empty;
-	    StateVec iss = new StateVec(0);
-	    this.getNextStates(action, args[0], ActionItemList.Empty, c, s0, s01, iss);
-	    int sz = iss.size();
-	    for (int i = 0; i < sz; i++) {
-	      s01 = iss.elementAt(i);
-	      this.getNextStates(action, args[1], acts, c, s01, s1, nss);
-	    }
-	    ***/
-	    return s1;
+			if (Boolean.getBoolean(CDOT_KEY)) {
+// This assertion test is insufficient to prevent the inadvertent activation of the experimental cdot feature within substitution,
+// such as refinement mapping, as the context could be an ordinary context like quantification.
+//				Assert.check(c.isEmpty(),
+//						"The current version of TLC only supports basic action composition involving no substitution/instantiation.",
+//						pred, c);
+				
+				// next-state relation:
+				// s -(A \cdot B)-> u  <=>  s -A-> t -B-> u
+				TLCState t = s0.copyWith(s1);
+				
+				// s -A-> t
+				final StateVec iss = new StateVec(0);
+				this.getNextStates(action, args[0], acts, c, s0, t, iss, cm);
+				
+				// t -B-> u
+				int sz = iss.size();
+				nss.incrementStatesGenerated(sz);
+				for (int i = 0; i < sz; i++) {
+					final TLCState u = s1.copy();
+					t = iss.elementAt(i);
+
+					// iss2 does not call the unsatisfied next feature 
+					this.getNextStates(action, args[1], acts, c, t, u, new INextStateFunctor() {
+						@Override
+						public TLCState addUnsatisfiedState(final TLCState t, final Action action, final TLCState u,
+								final SemanticNode pred, final Context c) {
+							return nss.addUnsatisfiedState(s0, action, u.setPredecessor(s0), pred, c);
+						}
+						@Override
+						public Object addElement(final TLCState t, final Action a, final TLCState u) {
+							// s -(A \cdot B)-> u 
+							return nss.addElement(s0, action, u.setPredecessor(s0));
+						}}, cm);
+				}
+				return resState;
+			} else {
+				Assert.fail(
+						"The current version of TLC does not support action composition.  An incomplete implementation can be enabled via the tlc2.tool.impl.Tool.cdot=true java property.",
+						pred, c);
+				return s1;
+			}
 	  }
 	// The following case added by LL on 13 Nov 2009 to handle subexpression names.
 	case OPCODE_nop:
@@ -1447,12 +1616,7 @@ public abstract class Tool
           }
         }
 
-        IValue v0 = this.eval(expr, c, s0, cm);
-        Value v1 = this.eval(expr, c, s1, TLCState.Null, EvalControl.Clear, cm);
-        if (v0.equals(v1)) {
-          resState = this.getNextStates(action, acts, s0, s1, nss, cm);
-        }
-        return resState;
+        return verifyUnchanged(action, expr, acts, c, s0, s1, nss, cm);
   }
 
   @ExpectInlined
@@ -1468,11 +1632,23 @@ public abstract class Tool
 		  final LazyValue lv = (LazyValue)val;
 		  return this.processUnchanged(action, lv.expr, acts, lv.con, s0, s1, nss, cm);
 		}
-		else {
-		  Assert.fail("In computing next states, TLC found the identifier\n" +
-		              opName + " undefined in an UNCHANGED expression at\n" + expr, expr, c);
-		}
-		return this.getNextStates(action, acts, s0, s1, nss, cm);
+        return verifyUnchanged(action, expr, acts, c, s0, s1, nss, cm);
+  }
+
+  /**
+   * Check that <code>expr</code> is unchanged without attempting to synthesize values for variables in the
+   * successor state.
+   */
+  private TLCState verifyUnchanged(final Action action, final SemanticNode expr, final ActionItemList acts,
+                                   final Context c, final TLCState s0, final TLCState s1, final INextStateFunctor nss,
+                                   final CostModel cm) {
+      TLCState resState = s1;
+      IValue v0 = this.eval(expr, c, s0, cm);
+      IValue v1 = this.eval(expr, c, s1, TLCState.Null, EvalControl.Clear, cm);
+      if (v0.equals(v1)) {
+          resState = this.getNextStates(action, acts, s0, s1, nss, cm);
+      }
+      return resState;
   }
 
   @Override
@@ -1541,13 +1717,6 @@ public abstract class Tool
 		}
 		// see getState(..)
 		IdThread.setCurrentState(current);
-		
-		// See asserts in tlc2.debug.TLCActionStackFrame.TLCActionStackFrame(TLCStackFrame, SemanticNode, Context, Tool, TLCState, Action, TLCState, RuntimeException)
-		if (successor.getLevel() != current.getLevel()) {
-			// Calling setPrecessor when the levels are equal would increase the level of
-			// successor.
-			successor.setPredecessor(current);
-		}
 
 		try {
 			final TLCState alias = eval(getAliasSpec(), Context.Empty, current, successor, EvalControl.Clear).toState();
@@ -1555,58 +1724,58 @@ public abstract class Tool
 				return alias;
 			}
 		} catch (EvalException | TLCRuntimeException e) {
-			// Fall back to original state if eval fails.
-			return current;
+			// Compare evalAlias(TLCStateInfo current, TLCState successor, Context ctxt) below.
+			return new RecordValue(new RecordValue(current), RecordValue.PrintTLCState._ALIAS_EVAL_ERROR,
+					new StringValue(e.getMessage())).toState();
 		}
 		
 		return current;
   }
 
-  public TLCStateInfo evalAlias(TLCStateInfo current, TLCState successor) {
-		if ("".equals(this.config.getAlias())) {
+  	@Override
+	public TLCStateInfo evalAlias(TLCStateInfo current, TLCState successor) {
+		if (!hasAlias()) {
 			return current;
 		}
-		
+		return evalAlias(current, successor, Context.Empty);
+	}
+
+  	@Override
+	public TLCStateInfo evalAlias(TLCStateInfo current, TLCState successor, Supplier<List<TLCStateInfo>> prefix) {
+		return evalAlias(current, successor);
+	}
+
+  private TLCStateInfo evalAlias(TLCStateInfo current, TLCState successor, Context ctxt) {
+
 		// see getState(..)
 		IdThread.setCurrentState(current.state);
 
-		// See asserts in
-		// tlc2.debug.TLCActionStackFrame.TLCActionStackFrame(TLCStackFrame,
-		// SemanticNode, Context, Tool, TLCState, Action, TLCState, RuntimeException)
-		if (successor.getLevel() != current.state.getLevel()) {
-			// Calling setPrecessor when the levels are equal would increase the level of
-			// successor.
-			successor.setPredecessor(current);
-		}
-
 		try {
-			final TLCState alias = eval(getAliasSpec(), Context.Empty, current.state, successor, EvalControl.Clear).toState();
+			final TLCState alias = eval(getAliasSpec(), ctxt, current.state, successor, EvalControl.Clear).toState();
 			if (alias != null) {
 				return new AliasTLCStateInfo(alias, current);
 			}
 		} catch (EvalException | TLCRuntimeException e) {
-			// Fall back to original state if eval fails.
-			return current;
-			// TODO We have to somehow communicate this exception back to the user.
-			// Unfortunately, the alias cannot be validated by SpecProcess (unless pure
-			// constant expression who are too simple to be used in trace expressions).
-			// Throwing the exception would be possible, but pretty annoying if TLC fails
-			// to print an error trace because of a bogus alias after hours of model
-			// checking (this is the very reason why the code falls back to return the 
-			// original/current state).  Printing the exception to stdout/stderr here
-			// would mess with the Toolbox's parsing that reads stdout back in.  It would
-			// also look bad because we would print the error on every evaluation of the
-			// alias and it's conceivable that -in most cases- evaluation would fail for
-			// all evaluations.  This suggests that we have to defer reporting of evaluation
-			// and runtime exception until after the error-trace has been printed. If
-			// evaluation only failed for some invocations of evalAlias, the user will
-			// be able to figure out the ones that failed by looking at the trace.  This
-			// state should not be kept in Tool, because it doesn't know how to group
-			// sequences of evalAlias invocations.
-			// We could avoid keeping state entirely, if the exception was attached as an
-			// "auxiliary" variable to the TLCStateInfo and printed as part of the error
-			// trace.  The error trace would look strange, but it appears to be the best
-			// compromise, especially if only some of the evaluations fail.
+			// Attach the exception as an auxiliary variable to the TLCStateInfo, allowing
+			// it to be displayed as part of the error trace.
+			//
+			// Previously, there was no clean way to communicate alias evaluation exceptions
+			// back to the user. Throwing the exception directly was undesirable, as it could
+			// prevent TLC from printing an error trace after long model-checking runs. Printing
+			// the exception to stdout or stderr was also not an option, since it would interfere
+			// with the Toolbox’s parsing of output and clutter the console—especially when
+			// alias evaluation fails repeatedly.
+			//
+			// By attaching the exception to TLCStateInfo, we defer its reporting until after
+			// the error trace is generated. This lets users inspect which alias evaluations
+			// failed directly from the trace. The Tool itself does not need to maintain
+			// additional state or group failed evaluations. While the resulting trace may look
+			// somewhat unusual, this approach provides the best balance between clarity,
+			// usability, and robustness.
+			//
+			// see https://github.com/tlaplus/tlaplus/issues/543
+			return new AliasTLCStateInfo(new RecordValue((RecordValue) current.toRecordValue(),
+					RecordValue.PrintTLCState._ALIAS_EVAL_ERROR, new StringValue(e.getMessage())).toState(), current);
 		}
 		
 		return current;
@@ -1672,7 +1841,7 @@ public abstract class Tool
         case DecimalKind:
         case StringKind:
           {
-            return (Value) WorkerValue.mux(expr.getToolObject(toolId));
+            return (Value) expr.getToolObject(toolId);
           }
         case AtNodeKind:
           {
@@ -1680,7 +1849,7 @@ public abstract class Tool
           }
         case OpArgKind:
           {
-            return evalImplOpArgKind((OpArgNode) expr, c, s0, s1, cm);
+            return evalImplOpArgKind((OpArgNode) expr, c, s0, s1, control, cm);
           }
         default:
           {
@@ -1713,7 +1882,7 @@ public abstract class Tool
   	Context c1 = c;
   	for (int i = 0; i < slen; i++) {
   	  Subst sub = subs[i];
-  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, true, coverage ? sub.getCM() : cm, toolId));
+  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, true, coverage ? cm.getSubst(sub) : cm, toolId));
   	}
   	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
   }
@@ -1731,11 +1900,11 @@ public abstract class Tool
   }
   
   @ExpectInlined
-  private final Value evalImplOpArgKind(OpArgNode expr1, Context c, TLCState s0, TLCState s1, final CostModel cm) {
+  private final Value evalImplOpArgKind(OpArgNode expr1, Context c, TLCState s0, TLCState s1, final int control, final CostModel cm) {
   	SymbolNode opNode = expr1.getOp();
   	Object val = this.lookup(opNode, c, false);
   	if (val instanceof OpDefNode) {
-  	  return setSource(expr1, new OpLambdaValue((OpDefNode)val, this, c, s0, s1, cm));
+  	  return setSource(expr1, new OpLambdaValue((OpDefNode)val, this, c, s0, s1, control, cm));
   	}
   	return (Value)val;
   }
@@ -1761,113 +1930,120 @@ public abstract class Tool
           // when the lookup returns an OpDef with opcode # 0.
           Object val = this.lookup(opNode, c, s0, EvalControl.isPrimed(control));
 
+//          if (val instanceof Supplier) {
+//        	  val = ((Supplier) val).get();
+//          }
+
           // First, unlazy if it is a lazy value. We cannot use the cached
           // value when s1 == null or isEnabled(control).
-			if (val instanceof LazyValue) {
-				final LazyValue lv = (LazyValue) val;
-				if (s1 == null) {
-					val = this.eval(lv.expr, lv.con, s0, TLCState.Null, control, lv.getCostModel());
-			    } else if (lv.isUncachable() || EvalControl.isEnabled(control)) {
-					// Never use cached LazyValues in an ENABLED expression. This is why all
-					// this.enabled* methods pass EvalControl.Enabled (the only exception being the
-					// call on line line 2799 which passes EvalControl.Primed). This is why we can
-			    	// be sure that ENALBED expressions are not affected by the caching bug tracked
-			    	// in Github issue 113 (see below).
-					val = this.eval(lv.expr, lv.con, s0, s1, control, lv.getCostModel());
-				} else {
-					val = lv.getValue();
-					if (val == null) {
-						final Value res = this.eval(lv.expr, lv.con, s0, s1, control, lv.getCostModel());
-						// This check has been suggested by Yuan Yu on 01/15/2018:
-						//
-						// If init-states are being generated, level has to be <= ConstantLevel for
-						// caching/LazyValue to be allowed. If next-states are being generated, level
-						// has to be <= VariableLevel. The level indicates if the expression to be
-						// evaluated contains only constants, constants & variables, constants & 
-						// variables and primed variables (thus action) or is a temporal formula.
-						//
-						// This restriction is in place to fix Github issue 113
-						// (https://github.com/tlaplus/tlaplus/issues/113) - 
-						// TLC can generate invalid sets of init or next-states caused by broken
-						// LazyValue evaluation. The related tests are AssignmentInit* and
-						// AssignmentNext*. Without this fix TLC essentially reuses a stale lv.val when
-						// it needs to re-evaluate res because the actual operands to eval changed.
-						// Below is Leslie's formal description of the bug:
-						// 
-						// The possible initial values of some variable  var  are specified by a subformula
-						// 
-						// F(..., var, ...)
-						// 
-						// in the initial predicate, for some operator F such that expanding the
-						// definition of F results in a formula containing more than one occurrence of
-						// var , not all occurring in separate disjuncts of that formula.
-						// 
-						// The possible next values of some variable  var  are specified by a subformula
-						// 
-						// F(..., var', ...)
-						// 
-						// in the next-state relation, for some operator F such that expanding the
-						// definition of F results in a formula containing more than one occurrence of
-						// var' , not all occurring in separate disjuncts of that formula.
-						// 
-						// An example of the first case is an initial predicate  Init  defined as follows:
-						// 
-						// VARIABLES x, ...
-						// F(var) == \/ var \in 0..99 /\ var % 2 = 0
-						//           \/ var = -1
-						// Init == /\ F(x)
-						//         /\ ...
-						// 
-						// The error would not appear if  F  were defined by:
-						// 
-						// F(var) == \/ var \in {i \in 0..99 : i % 2 = 0}
-						//           \/ var = -1
-						// 
-						// or if the definition of  F(x)  were expanded in  Init :
-						// 
-						// Init == /\ \/ x \in 0..99 /\ x % 2 = 0
-						//            \/ x = -1
-						//         /\ ...
-						// 
-						// A similar example holds for case 2 with the same operator F and the
-						// next-state formula
-						// 
-						// Next == /\ F(x')
-						//         /\ ...
-						// 
-						// The workaround is to rewrite the initial predicate or next-state relation so
-						// it is not in the form that can cause the bug. The simplest way to do that is
-						// to expand (in-line) the definition of F in the definition of the initial
-						// predicate or next-state relation.
-						//
-						// Note that EvalControl.Init is only set in the scope of this.getInitStates*,
-						// but not in the scope of methods such as this.isInModel, this.isGoodState...
-						// which are invoked by DFIDChecker and ModelChecker#doInit and doNext. These
-						// invocation however don't pose a problem with regards to issue 113 because
-						// they don't generate the set of initial or next states but get passed fully
-						// generated/final states.
-						//
-						// !EvalControl.isInit(control) means Tool is either processing the spec in
-						// this.process* as part of initialization or that next-states are being
-						// generated. The latter case has to restrict usage of cached LazyValue as
-						// discussed above.
-						final int level = ((LevelNode) lv.expr).getLevel(); // cast to LevelNode is safe because LV only subclass of SN.
-						if ((EvalControl.isInit(control) && level <= LevelConstants.ConstantLevel)
-								|| (!EvalControl.isInit(control) && level <= LevelConstants.VariableLevel)) {
-							// The performance benefits of caching values is generally debatable. The time
-							// it takes TLC to check a reasonable sized model of the PaxosCommit [1] spec is
-							// ~2h with, with limited caching due to the fix for issue 113 or without
-							// caching. There is no measurable performance difference even though the change
-							// for issue 113 reduces the cache hits from ~13 billion to ~4 billion. This was
-							// measured with an instrumented version of TLC.
-							// [1] general/performance/PaxosCommit/  
-							lv.setValue(res);
-						}
-						val = res;
-					}
-				}
-
-			}
+          if (val instanceof LazyValue) {
+              final LazyValue lv = (LazyValue) val;
+              if (s1 == null) {
+                  // NOTE 2023/4/7: Strictly speaking, this branch is not necessary.  TLC could return
+                  // `lv.getValue(...)` here as it does in the else-branch below.  Today I considered
+                  // removing it since it prevents LazyValue's caching benefits in some cases.
+                  // However, I retained it for two reasons:
+                  //   (1) There are some debugger-related tests that make assertions about when certain
+                  //       LazyValues are evaluated and cached.  Those tests fail if TLC skips this branch.
+                  //       I suspect those tests need some additional thought; if it is really important
+                  //       that TLC not cache LazyValues during certain debugger actions, it might need a
+                  //       stronger prevention mechanism.
+                  //   (2) I am worried that this branch serves some subtle purpose I do not yet understand.
+                  //       I do not want to remove it unless I am sure that I understand why it was here to
+                  //       begin with.
+                  val = this.eval(lv.expr, lv.con, s0, TLCState.Null, control, lv.getCostModel());
+              } else {
+                  // NOTE 2023/6/15: TLC has historically had a few critical bugs due to mishandling of cached
+                  // LazyValues.  With a little refactoring we think we have finally squashed them by moving
+                  // the safety responsibility out of this method and into the LazyValue class itself.  So,
+                  // this branch can be simply:
+                  return lv.getValue(this, s0, s1, control);
+                  // However, I am retaining the big comment that used to live here about LazyValues.  It contains
+                  // some out-of-date notes about the code, but also some useful insights that are still relevant.
+                  //
+                  // ------------------------------------------------------------------------------------------------
+                  // Never use cached LazyValues in an ENABLED expression. This is why all
+                  // this.enabled* methods pass EvalControl.Enabled (the only exception being the
+                  // call on line line 2799 which passes EvalControl.Primed). This is why we can
+                  // be sure that ENABLED expressions are not affected by the caching bug tracked
+                  // in Github issue 113 (see below).
+                  //
+                  // This check has been suggested by Yuan Yu on 01/15/2018:
+                  //
+                  // If init-states are being generated, level has to be <= ConstantLevel for
+                  // caching/LazyValue to be allowed. If next-states are being generated, level
+                  // has to be <= VariableLevel. The level indicates if the expression to be
+                  // evaluated contains only constants, constants & variables, constants &
+                  // variables and primed variables (thus action) or is a temporal formula.
+                  //
+                  // This restriction is in place to fix Github issue 113
+                  // (https://github.com/tlaplus/tlaplus/issues/113) -
+                  // TLC can generate invalid sets of init or next-states caused by broken
+                  // LazyValue evaluation. The related tests are AssignmentInit* and
+                  // AssignmentNext*. Without this fix, TLC essentially reuses a stale lv.val when
+                  // it needs to re-evaluate res because the actual operands to eval changed.
+                  // Below is Leslie's formal description of the bug:
+                  //
+                  // The possible initial values of some variable  var  are specified by a subformula
+                  //
+                  // F(..., var, ...)
+                  //
+                  // in the initial predicate, for some operator F such that expanding the
+                  // definition of F results in a formula containing more than one occurrence of
+                  // var , not all occurring in separate disjuncts of that formula.
+                  //
+                  // The possible next values of some variable  var  are specified by a subformula
+                  //
+                  // F(..., var', ...)
+                  //
+                  // in the next-state relation, for some operator F such that expanding the
+                  // definition of F results in a formula containing more than one occurrence of
+                  // var' , not all occurring in separate disjuncts of that formula.
+                  //
+                  // An example of the first case is an initial predicate  Init  defined as follows:
+                  //
+                  // VARIABLES x, ...
+                  // F(var) == \/ var \in 0..99 /\ var % 2 = 0
+                  //           \/ var = -1
+                  // Init == /\ F(x)
+                  //         /\ ...
+                  //
+                  // The error would not appear if  F  were defined by:
+                  //
+                  // F(var) == \/ var \in {i \in 0..99 : i % 2 = 0}
+                  //           \/ var = -1
+                  //
+                  // or if the definition of  F(x)  were expanded in  Init :
+                  //
+                  // Init == /\ \/ x \in 0..99 /\ x % 2 = 0
+                  //            \/ x = -1
+                  //         /\ ...
+                  //
+                  // A similar example holds for case 2 with the same operator F and the
+                  // next-state formula
+                  //
+                  // Next == /\ F(x')
+                  //         /\ ...
+                  //
+                  // The workaround is to rewrite the initial predicate or next-state relation so
+                  // it is not in the form that can cause the bug. The simplest way to do that is
+                  // to expand (in-line) the definition of F in the definition of the initial
+                  // predicate or next-state relation.
+                  //
+                  // Note that EvalControl.Init is only set in the scope of this.getInitStates*,
+                  // but not in the scope of methods such as this.isInModel, this.isGoodState...
+                  // which are invoked by DFIDChecker and ModelChecker#doInit and doNext. These
+                  // invocation however don't pose a problem with regards to issue 113 because
+                  // they don't generate the set of initial or next states but get passed fully
+                  // generated/final states.
+                  //
+                  // !EvalControl.isInit(control) means Tool is either processing the spec in
+                  // this.process* as part of initialization or that next-states are being
+                  // generated. The latter case has to restrict usage of cached LazyValue as
+                  // discussed above.
+                  // ------------------------------------------------------------------------------------------------
+              }
+          }
 
 			Value res = null;
           if (val instanceof OpDefNode) {
@@ -1880,19 +2056,8 @@ public abstract class Tool
           }
           else if (val instanceof Value) {
             res = (Value)val;
-            int alen = args.length;
-            if (alen == 0) {
-              if (val instanceof MethodValue) {
-                res = ((MethodValue)val).apply(EmptyArgs, EvalControl.Clear);
-              } else if (val instanceof EvaluatingValue) {
-            	  // Allow EvaluatingValue overwrites to have zero arity.
-            	  res = ((EvaluatingValue) val).eval(this, args, c, s0, s1, control, cm);
-              }
-            }
-            else {
-              if (val instanceof OpValue) {
-            	  res = ((OpValue) val).eval(this, args, c, s0, s1, control, cm);
-               } 
+            if (val instanceof OpValue) {
+           	  res = ((OpValue) val).eval(this, args, c, s0, s1, control, cm);
             }
           }
           /*********************************************************************
@@ -2181,13 +2346,13 @@ public abstract class Tool
             Value fval = this.eval(args[0], c, s0, s1, EvalControl.setKeepLazy(control), cm);
             if ((fval instanceof FcnRcdValue) ||
                 (fval instanceof FcnLambdaValue)) {
-              Applicable fcn = (Applicable)fval;
+              FunctionValue fcn = (FunctionValue)fval;
               Value argVal = this.eval(args[1], c, s0, s1, control, cm);
               result = fcn.apply(argVal, control);
             }
             else if ((fval instanceof TupleValue) ||
                      (fval instanceof RecordValue)) {
-              Applicable fcn = (Applicable)fval;
+              FunctionValue fcn = (FunctionValue)fval;
               if (args.length != 2) {
                 Assert.fail("Attempted to evaluate an expression of form f[e1, ... , eN]" +
                             "\nwith f a tuple or record and N > 1.\n" + expr, expr, c);
@@ -2257,7 +2422,7 @@ public abstract class Tool
         case OPCODE_rs:     // RcdSelect
           {
             Value rval = this.eval(args[0], c, s0, s1, control, cm);
-            Value sval = (Value) WorkerValue.mux(args[1].getToolObject(toolId));
+            Value sval = (Value) args[1].getToolObject(toolId);
             if (rval instanceof RecordValue) {
               Value result = (Value) ((RecordValue)rval).select(sval);
               if (result == null) {
@@ -2316,7 +2481,7 @@ public abstract class Tool
             Value rhs = this.eval(args[1], c, s0, s1, control, cm);
             return setSource(expr, new SetOfFcnsValue(lhs, rhs, cm));
           }
-        case OPCODE_sso:    // SubsetOf
+        case OPCODE_sso:    // SubsetOf: {x \in S : P(x)}
           {
             SemanticNode pred = args[0];
             SemanticNode inExpr = expr.getBdedQuantBounds()[0];
@@ -2329,8 +2494,17 @@ public abstract class Tool
               Value elem;
               if (isTuple) {
                 while ((elem = enumSet.nextElement()) != null) {
+                  TupleValue tv = (TupleValue) elem.toTuple();
+                  if (tv == null) {
+                    Assert.fail("Attempted to check if the value:\n" + Values.ppr(elem.toString()) +
+                                "\nis an element of a set of " + bvars.length + "-tuples.\n" +
+                                expr, expr, c);
+                  }
+                  if (tv.size() != bvars.length) {
+                    continue;
+                  }
                   Context c1 = c;
-                  Value[] tuple = ((TupleValue)elem).elems;
+                  Value[] tuple = tv.elems;
                   for (int i = 0; i < bvars.length; i++) {
                     c1 = c1.cons(bvars[i], tuple[i]);
                   }
@@ -2406,7 +2580,7 @@ public abstract class Tool
             }
             return (((BoolValue)arg).val) ? BoolValue.ValFalse : BoolValue.ValTrue;
           }
-        case OPCODE_subset:
+        case OPCODE_subset:  // SUBSET prefix operator (aka powerset)
           {
             Value arg = this.eval(args[0], c, s0, s1, control, cm);
 			return setSource(expr, new SubsetValue(arg, cm));
@@ -2419,11 +2593,11 @@ public abstract class Tool
         case OPCODE_domain:
           {
             Value arg = this.eval(args[0], c, s0, s1, control, cm);
-            if (!(arg instanceof Applicable)) {
+            if (!(arg instanceof FunctionValue)) {
               Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" +
                           arg.getKindString() + ")\n" + expr, expr, c);
             }
-            return setSource(expr, ((Applicable)arg).getDomain());
+            return setSource(expr, ((FunctionValue)arg).getDomain());
           }
         case OPCODE_enabled:
           {
@@ -2507,7 +2681,7 @@ public abstract class Tool
             Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
             return arg1.equals(arg2) ? BoolValue.ValFalse : BoolValue.ValTrue;
           }
-        case OPCODE_subseteq:
+        case OPCODE_subseteq:   // P \subseteq Q
           {
             Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
             Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
@@ -2517,7 +2691,7 @@ public abstract class Tool
             }
             return ((Enumerable) arg1).isSubsetEq(arg2);
           }
-        case OPCODE_in:
+        case OPCODE_in:  // e \in S
           {
             Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
             Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
@@ -2572,8 +2746,8 @@ public abstract class Tool
         	  // MAK 03/2019:  Cannot reproduce this but without this check the nested evaluation
         	  // fails with a NullPointerException which subsequently is swallowed. This makes it 
         	  // impossible for a user to diagnose what is going on.  Since I cannot reproduce the
-        	  // actual expression, I leave this commented for.  I recall an expression along the
-        	  // lines of:
+        	  // actual expression, I leave this commented for posterity.  I recall an expression
+        	  // along the lines of:
         	  //    ...
         	  //    TLCSet(23, CHOOSE p \in pc: pc[p] # pc[p]')
         	  //    ...
@@ -2621,19 +2795,42 @@ public abstract class Tool
           }
         case OPCODE_cdot:
           {
-            Assert.fail("The current version of TLC does not support action composition.", expr, c);
-            /***
-            TLCState s01 = TLCStateFun.Empty;
-            StateVec iss = new StateVec(0);
-            this.getNextStates(args[0], ActionItemList.Empty, c, s0, s01, iss);
-            int sz = iss.size();
-            for (int i = 0; i < sz; i++) {
-              s01 = iss.elementAt(i);
-              this.eval(args[1], c, s01, s1, control);
-            }
-            ***/
-            return null;    // make compiler happy
-          }
+				if (Boolean.getBoolean(CDOT_KEY)) {
+					// Properties:
+					// s -(A \cdot B)-> u  <=>  s -A-> t -B-> u
+
+					// Let A and B be two sub-actions of the next-state relation, and let v and c be
+					// two variables such that c appears in either A or B, while v does not appear
+					// in both A and B. We cannot infer the value of variable v at state t from the
+					// initial state s0 and the *partial* state s1, unlike the handling of \cdot in
+					// the evaluation of the next-state relation as previously discussed, because s1
+					// is no longer partial. However, this is not a concern because the variable v
+					// will be addressed elsewhere, given that it does not appear in both A and B,
+					// and therefore, in the composed A \cdot B.
+					TLCState t = TLCState.Empty.createEmpty();  // not t = s0.copyWith(s1); !
+					
+					// s -A-> t
+					final StateVec iss = new StateVec(0);
+					this.getNextStates(Action.UNKNOWN, args[0], ActionItemList.Empty, c, s0, t, iss, cm);
+					
+					// t -B-> u
+					int sz = iss.size();
+					for (int i = 0; i < sz; i++) {
+						t = iss.elementAt(i);
+						
+						final Value res = this.eval(args[1], c, t, s1, control, cm);
+						if (((BoolValue) res).val) {
+							return BoolValue.ValTrue;
+						}
+					}
+					return BoolValue.ValFalse;
+				} else {
+					Assert.fail(
+							"The current version of TLC does not support action composition.  An incomplete implementation can be enabled via the tlc2.tool.impl.Tool.cdot=true java property.",
+							expr, c);
+					return null; // make compiler happy
+				}
+	          }
         case OPCODE_sf:     // SF
           {
             Assert.fail(EC.TLC_ENCOUNTERED_FORMULA_IN_PREDICATE, new String[]{"SF", expr.toString()}, expr, c);
@@ -2698,12 +2895,21 @@ public abstract class Tool
   /* This method determines if a state satisfies the model constraints. */
   @Override
   public final boolean isInModel(TLCState state) throws EvalException {
-    ExprNode[] constrs = this.getModelConstraints();
-    for (int i = 0; i < constrs.length; i++) {
-      final CostModel cm = coverage ? ((Action) constrs[i].getToolObject(toolId)).cm : CostModel.DO_NOT_RECORD;
-      IValue bval = this.eval(constrs[i], Context.Empty, state, cm);
+	    ExprNode[] constrs = this.getModelConstraints();
+	    for (int i = 0; i < constrs.length; i++) {
+	    	if (!isInModel(constrs[i], state)) {
+	    		return false;
+	    	}
+	    }
+	    return true;
+  }
+
+  @Override
+  public final boolean isInModel(final ExprNode constraint, final TLCState state) throws EvalException {
+      final CostModel cm = coverage ? ((Action) constraint.getToolObject(toolId)).cm : CostModel.DO_NOT_RECORD;
+      IValue bval = this.eval(constraint, Context.Empty, state, cm);
       if (!(bval instanceof BoolValue)) {
-        Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", constrs[i].toString()}, constrs[i]);
+        Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", constraint.toString()}, constraint);
       }
       if (!((BoolValue)bval).val) {
   		  if (coverage) {
@@ -2714,20 +2920,27 @@ public abstract class Tool
   		  if (coverage) {
   			  cm.incSecondary();
 		  }
+  		  return true;
       }
-    }
-    return true;
   }
 
   /* This method determines if a pair of states satisfy the action constraints. */
   @Override
   public final boolean isInActions(TLCState s1, TLCState s2) throws EvalException {
-    ExprNode[] constrs = this.getActionConstraints();
-    for (int i = 0; i < constrs.length; i++) {
-      final CostModel cm = coverage ? ((Action) constrs[i].getToolObject(toolId)).cm : CostModel.DO_NOT_RECORD;
-      Value bval = this.eval(constrs[i], Context.Empty, s1, s2, EvalControl.Clear, cm);
+	    final ExprNode[] constrs = this.getActionConstraints();
+	    for (int i = 0; i < constrs.length; i++) {
+	    	if (!isInActions(constrs[i], s1, s2)) {
+	    		return false;
+	    	}
+	    }
+	    return true;
+  }
+  
+  public final boolean isInActions(final ExprNode constraint, TLCState s1, TLCState s2) throws EvalException {
+      final CostModel cm = coverage ? ((Action) constraint.getToolObject(toolId)).cm : CostModel.DO_NOT_RECORD;
+      Value bval = this.eval(constraint, Context.Empty, s1, s2, EvalControl.Clear, cm);
       if (!(bval instanceof BoolValue)) {
-        Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", constrs[i].toString()}, constrs[i]);
+        Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", constraint.toString()}, constraint);
       }
       if (!((BoolValue)bval).val) {
   		  if (coverage) {
@@ -2738,11 +2951,23 @@ public abstract class Tool
   		  if (coverage) {
   			  cm.incSecondary();
 		  }
+  		  return true;
       }
-    }
-    return true;
   }
   
+  @Override
+  public final double evalReward(TLCState s1, TLCState s2, final double fallback) throws EvalException {
+	    final ExprNode constrs = this.getRLReward();
+	    if (constrs != null) {
+	    	Value bval = this.eval(constrs, Context.Empty, s1, s2, EvalControl.Clear, CostModel.DO_NOT_RECORD);
+	    	if (!(bval instanceof IntValue)) {
+	    		Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"integer", constrs.toString()}, constrs);
+	    	}
+	    	return ((IntValue) bval).val * 1d;
+	    }
+	    return fallback;
+	  }
+
   @Override
   public final boolean hasStateOrActionConstraints() {
 	  return this.getModelConstraints().length > 0 || this.getActionConstraints().length > 0;
@@ -2803,7 +3028,7 @@ public abstract class Tool
             Context c1 = c;
             for (int i = 0; i < slen; i++) {
               Subst sub = subs[i];
-              c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? sub.getCM() : cm, toolId));
+              c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, false, coverage ? cm.getSubst(sub) : cm, toolId));
             }
             return this.enabled(pred1.getBody(), acts, c1, s0, s1, cm);
           }
@@ -2917,20 +3142,9 @@ public abstract class Tool
           }
 
           Object bval = val;
-          if (alen == 0)
+          if (val instanceof OpValue)
           {
-            if (val instanceof MethodValue)
-            {
-              bval = ((MethodValue) val).apply(EmptyArgs, EvalControl.Clear); // EvalControl.Clear is ignored by MethodValuea#apply
-            } else if (val instanceof EvaluatingValue) {
-              bval = ((EvaluatingValue) val).eval(this, args, c, s0, s1, EvalControl.Enabled, cm);
-            }
-          } else
-          {
-            if (val instanceof OpValue)
-            {
-            	bval = ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Enabled, cm);
-             }
+          	bval = ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Enabled, cm);
           }
 
           if (opcode == 0)
@@ -3040,33 +3254,52 @@ public abstract class Tool
         case OPCODE_fa: // FcnApply
           {
             Value fval = this.eval(args[0], c, s0, s1, EvalControl.setKeepLazy(EvalControl.Enabled), cm); // KeepLazy does not interfere with EvalControl.Enabled in this.evalAppl
+            final Value bval;
             if (fval instanceof FcnLambdaValue)
             {
               FcnLambdaValue fcn = (FcnLambdaValue) fval;
-              if (fcn.fcnRcd == null)
+              FcnRcdValue rcd = fcn.fcnRcd;
+              if (rcd == null)
               {
-                Context c1 = this.getFcnContext(fcn, args, c, s0, s1, EvalControl.Enabled, cm); // EvalControl.Enabled passed on to nested this.evalAppl
-                return this.enabled(fcn.body, acts, c1, s0, s1, cm);
+                Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Enabled, cm); // EvalControl.Enabled passed on to nested this.evalAppl
+                if (!(fcn.body instanceof LevelNode)
+                    || Specs.getLevel((LevelNode) fcn.body, fcn.getCon(), false) < LevelNode.ActionLevel) {
+                  bval = fcn.apply(argVal, EvalControl.Enabled);
+                } else {
+                  FcnLambdaValue.ExceptMatch match = fcn.matchExcepts(argVal);
+                  if (match.isEmpty())
+                  {
+                    Context c1 = this.getFcnContext(fcn, args, argVal, c);
+                    return this.enabled(fcn.body, acts, c1, s0, s1, cm);
+                  }
+                  bval = this.evalLazyFcnExcept(fcn, match, args, argVal, c, s0, s1, EvalControl.Enabled, cm);
+                }
               }
-              fval = fcn.fcnRcd;
+              else
+              {
+                Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Enabled, cm);
+                bval = rcd.apply(argVal, EvalControl.Enabled); // EvalControl.Enabled not taken into account by any subclass of Applicable
+              }
             }
-            if (fval instanceof Applicable)
+            else if (fval instanceof FunctionValue)
             {
-              Applicable fcn = (Applicable) fval;
+              FunctionValue fcn = (FunctionValue) fval;
               Value argVal = this.eval(args[1], c, s0, s1, EvalControl.Enabled, cm);
-              Value bval = fcn.apply(argVal, EvalControl.Enabled); // EvalControl.Enabled not taken into account by any subclass of Applicable
-              if (!(bval instanceof BoolValue))
-              {
-                Assert.fail(EC.TLC_EXPECTED_EXPRESSION_IN_COMPUTING2, new String[] { "ENABLED", "boolean",
-                        pred.toString() }, args[1], c);
-              }
-              if (!((BoolValue) bval).val) {
-                return null;
-              }
-            } else
+              bval = fcn.apply(argVal, EvalControl.Enabled); // EvalControl.Enabled not taken into account by any subclass of Applicable
+            }
+            else
             {
               Assert.fail("In computing ENABLED, a non-function (" + fval.getKindString()
                       + ") was applied as a function.\n" + pred, pred, c);
+              return null;
+            }
+            if (!(bval instanceof BoolValue))
+            {
+              Assert.fail(EC.TLC_EXPECTED_EXPRESSION_IN_COMPUTING2, new String[] { "ENABLED", "boolean",
+                      pred.toString() }, args[1], c);
+            }
+            if (!((BoolValue) bval).val) {
+              return null;
             }
             return this.enabled(acts, s0, s1, cm);
           }
@@ -3180,20 +3413,28 @@ public abstract class Tool
           }
         case OPCODE_cdot:
           {
-            Assert.fail("The current version of TLC does not support action composition.", pred, c);
-            /***
-            TLCState s01 = TLCStateFun.Empty;
-            StateVec iss = new StateVec(0);
-            this.getNextStates(args[0], ActionItemList.Empty, c, s0, s01, iss);
-            int sz = iss.size();
-            for (int i = 0; i < sz; i++) {
-              s01 = iss.elementAt(i);
-              TLCState s2 = this.enabled(args[1], acts, c, s01, s1);
-              if (s2 != null) return s2;
-            }
-            ***/
-            return null; // make compiler happy
-          }
+				if (Boolean.getBoolean(CDOT_KEY)) {
+					// ENABLED:
+					// s -(A \cdot B)-> u  <=>  s -A-> t -B-> u
+					TLCState t = s0.copyWith(s1);
+					final StateVec iss = new StateVec(0);
+					this.getNextStates(Action.UNKNOWN, args[0], ActionItemList.Empty, c, s0, t, iss, cm);
+					final int sz = iss.size();
+					for (int i = 0; i < sz; i++) {
+						t = iss.elementAt(i);
+						final TLCState s2 = this.enabled(args[1], acts, c, t, s1, cm);
+						if (s2 != null) {
+							return s2;
+						}
+					}
+					return null;
+				} else {
+					Assert.fail(
+							"The current version of TLC does not support action composition.  An incomplete implementation can be enabled via the tlc2.tool.impl.Tool.cdot=true java property.",
+							pred, c);
+					return null; // make compiler happy
+				}
+	          }
         case OPCODE_leadto:
           {
             Assert.fail("In computing ENABLED, TLC encountered a temporal formula" + " (a ~> b).\n" + pred, pred, c);
@@ -3203,6 +3444,43 @@ public abstract class Tool
           {
             Assert.fail("In computing ENABLED, TLC encountered a temporal formula" + " (a -+-> formula).\n" + pred, pred, c);
             return null; // make compiler happy
+          }
+        case OPCODE_subseteq: // x' \subseteq S; code largely adapted from OPCODE_in
+          {
+            SymbolNode var = this.getPrimedVar(args[0], c, true);
+            if (var == null)
+            {
+                Value bval = this.eval(pred, c, s0, s1, EvalControl.Enabled, cm);
+                if (!((BoolValue) bval).val) {
+                  return null;
+                }
+            } else
+            {
+              UniqueString varName = var.getName();
+              Value lval = (Value) s1.lookup(varName);
+              Value rset = this.eval(args[1], c, s0, s1, EvalControl.Enabled, cm);
+              SubsetValue rval = (SubsetValue)setSource(args[1], new SubsetValue(rset, cm));
+              if (lval == null)
+              {
+                ValueEnumeration Enum = rval.elements();
+                Value val;
+                while ((val = Enum.nextElement()) != null)
+                {
+                  TLCState s2 = s1.bind(var, val);
+                  s2 = this.enabled(acts, s0, s2, cm);
+                  if (s2 != null) {
+                    return s2;
+                  }
+                }
+                return null;
+              } else
+              {
+                if (!rval.member(lval)) {
+                  return null;
+                }
+              }
+            }
+            return this.enabled(acts, s0, s1, cm);
           }
         case OPCODE_in:
           {
@@ -3387,16 +3665,25 @@ public abstract class Tool
     return this.isValid(act, TLCState.Empty, TLCState.Empty);
   }
 
+    @Override
+	public boolean isValid(ExprNode expr, Context ctxt) {
+	    IValue val = this.eval(expr, ctxt, TLCState.Empty, TLCState.Empty, 
+	    		EvalControl.Const, CostModel.DO_NOT_RECORD);
+	    if (!(val instanceof BoolValue)) {
+	      Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, expr);
+	    }
+	    return ((BoolValue)val).val;
+	}
+
   @Override
   public final boolean isValid(ExprNode expr) {
-    IValue val = this.eval(expr, Context.Empty, TLCState.Empty, TLCState.Empty, 
-    		EvalControl.Const, CostModel.DO_NOT_RECORD);
-    if (!(val instanceof BoolValue)) {
-      Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, expr);
-    }
-    return ((BoolValue)val).val;
+	  return isValid(expr, Context.Empty);
   }
 
+  public boolean isValidAssumption(ExprNode assumption) {
+	  return isValid(assumption);
+  }
+  
   @Override
   public final int checkAssumptions() {
       final ExprNode[] assumps = getAssumptions();
@@ -3406,7 +3693,7 @@ public abstract class Tool
       {
           try
           {
-              if ((!isAxiom[i]) && !isValid(assumps[i]))
+              if ((!isAxiom[i]) && !isValidAssumption(assumps[i]))
               {
                   OutputCollector.addViolatedAssumption(assumps[i]);
                   assumptionsError = MP.printError(EC.TLC_ASSUMPTION_FALSE, assumps[i].toString());
@@ -3421,6 +3708,57 @@ public abstract class Tool
       }
       return assumptionsError;
   }
+
+	@Override
+	public final int checkPostCondition() {
+		return checkPostConditionWithContext(Context.Empty);
+	}
+
+	@Override
+	public final int checkPostConditionWithCounterExample(final IValue value) {
+		final SymbolNode def = getCounterExampleDef();
+		if (def == null) {
+			// TLCExt!CounterExample does not appear anywhere in the spec.
+			return checkPostCondition();
+		}
+		final Context ctxt = Context.Empty.cons(def, value);
+		return checkPostConditionWithContext(ctxt);
+	}
+
+	private final int checkPostConditionWithContext(final Context ctxt) {
+		// User request: http://discuss.tlapl.us/msg03658.html
+		final Action[] postConditions = getPostConditionSpecs();
+		for (int i = 0; i < postConditions.length; i++) {
+			final Action pc = postConditions[i];
+			try {
+				// Cast is safe: postconditions are constant-level operator bodies (OpDefNode.getBody()),
+			    // which are always ExprNode instances.
+			    if (!isValid((ExprNode) pc.pred, ctxt)) {
+					// A PossibleAction checks a single predicate and reports the user's name
+					// and location for it, so this names an unwitnessed predicate even when
+					// the record of counts that _CheckName printed omits it entirely.  Since
+					// the loop returns here, only the first unwitnessed predicate is named.
+					final int errorCode = pc instanceof PossibleAction ? EC.TLC_POSSIBLE_UNWITNESSED
+							: EC.TLC_POSTCONDITION_FALSE;
+					return MP.printError(errorCode,
+							new String[] { pc.getNameOfDefault(), pc.getPred().toString() });
+				}
+			} catch (Exception e) {
+				return MP.printError(EC.TLC_POSTCONDITION_EVALUATION_ERROR,
+						new String[] { pc.getNameOfDefault(), pc.getPred().toString(), e.getMessage() });
+			}
+		}
+		// The PostCheckAssumption/PostCondition cannot be stated as an ordinary
+		// invariant
+		// with the help of TLCSet/Get because the invariant will only be evaluated for
+		// distinct states, but we want it to be evaluated after state-space exploration
+		// finished. Hacking away with TLCGet("queue") = 0 doesn't work because the
+		// queue
+		// can be empty during the evaluation of the next-state relation when a worker
+		// dequeues
+		// the last state S, that has more successor states.
+		return EC.NO_ERROR;
+	}
   
     /* Reconstruct the initial state whose fingerprint is fp. */
 	@Override
@@ -3484,7 +3822,6 @@ public abstract class Tool
       throw new EvalException(EC.TLC_FAILED_TO_RECOVER_NEXT);
     }
     tlcStateInfo.stateNumber = sinfo.stateNumber + 1;
-    tlcStateInfo.predecessorState = sinfo;
     tlcStateInfo.fp = fp;
     return tlcStateInfo;
   }
@@ -3518,10 +3855,24 @@ public abstract class Tool
       StateVec nextStates = this.getNextStates(curAction, s);
       for (int j = 0; j < nextStates.size(); j++) {
         TLCState state = nextStates.elementAt(j);
-        if (s1.equals(state)) {
-        	state.setPredecessor(s);
-        	assert !state.isInitial();
-          return new TLCStateInfo(state, curAction);
+        try {
+        	if (s1.equals(state)) {
+        		state.setPredecessor(s);
+        		assert !state.isInitial();
+        		return new TLCStateInfo(state, curAction);
+        	}
+        } catch (TLCRuntimeException e) {
+          // s might have two or more successors, whose values are incomparable to the
+          // values of s1 (https://github.com/tlaplus/tlaplus/issues/743). Assume s
+          // to equal <<"foo", 3>> and its two successor states t1 to equal <<"foo", 4>>
+          // and t2 to equal <<TRUE, 5>>. t1 and s1 equal to <<TRUE, 5>> are incomparable. 
+          // and t2 to equal <<TRUE, 5>>. t1 and s1 equal to <<TRUE, 5>> are incomparable. 
+          // Next ==
+          // \/ /\ x' = "foo"
+          //    /\ y' = y + 1
+          // \/ /\ x' = TRUE
+          //    /\ y' = y + 2
+        	continue;
         }
       }
     }
@@ -3656,14 +4007,6 @@ public abstract class Tool
 					  
 					  if (o instanceof SetEnumValue) {
 						  return (SetEnumValue)o;
-					  } else if (o instanceof WorkerValue) {
-						  // If TLC was started with a -workers N specification, N > 1, o will be a WorkerValue instance
-						  final WorkerValue wv = (WorkerValue)o;
-						  final Object unwrapped = WorkerValue.mux(wv);
-						  
-						  if (unwrapped instanceof SetEnumValue) {
-							  return (SetEnumValue)unwrapped;
-						  }
 					  }
 				  }
 			  }
@@ -3692,12 +4035,34 @@ public abstract class Tool
   public final Context getFcnContext(IFcnLambdaValue fcn, ExprOrOpArgNode[] args,
                                      Context c, TLCState s0, TLCState s1,
                                      final int control, CostModel cm) {
+    Value argVal = this.eval(args[1], c, s0, s1, control, cm);
+    return this.getFcnContext(fcn, args, argVal, c);
+  }
+
+  @Override
+  public final Context getFcnContext(IFcnLambdaValue fcn, ExprOrOpArgNode[] args,
+                                     IValue argVal, Context c) {
+    return this.getFcnContext(fcn, args, (Value) argVal, c);
+  }
+
+  private final Value evalLazyFcnExcept(FcnLambdaValue fcn, FcnLambdaValue.ExceptMatch match,
+                                        ExprOrOpArgNode[] args, Value argVal, Context c,
+                                        TLCState s0, TLCState s1, final int control, CostModel cm) {
+    if (match.replacement != null) {
+      return match.applyTo(null);
+    }
+    Context c1 = this.getFcnContext(fcn, args, argVal, c);
+    Value base = this.eval(fcn.body, c1, s0, s1, control, cm);
+    return match.applyTo(base);
+  }
+
+  private final Context getFcnContext(IFcnLambdaValue fcn, ExprOrOpArgNode[] args,
+                                      Value argVal, Context c) {
     Context fcon = fcn.getCon();
     int plen = fcn.getParams().length();
     FormalParamNode[][] formals = fcn.getParams().getFormals();
     Value[] domains = (Value[]) fcn.getParams().getDomains();
     boolean[] isTuples = fcn.getParams().isTuples();
-    Value argVal = this.eval(args[1], c, s0, s1, control, cm);
 
     if (plen == 1) {
       if (!domains[0].member(argVal)) {
@@ -3780,7 +4145,7 @@ public abstract class Tool
     return contexts(Ordering.NORMALIZED, appl, c, s0, s1, control, cm);
   }
 
-	private final ContextEnumerator contexts(Ordering ordering, OpApplNode appl, Context c, TLCState s0, TLCState s1, final int control,
+	public final ContextEnumerator contexts(Ordering ordering, OpApplNode appl, Context c, TLCState s0, TLCState s1, final int control,
 			CostModel cm) {
 		FormalParamNode[][] formals = appl.getBdedQuantSymbolLists();
 	    boolean[] isTuples = appl.isBdedQuantATuple();
@@ -3797,8 +4162,7 @@ public abstract class Tool
 	    for (int i = 0; i < flen; i++) {
 	      Value boundSet = this.eval(domains[i], c, s0, s1, control, cm);
 	      if (!(boundSet instanceof Enumerable)) {
-	        Assert.fail("TLC encountered a non-enumerable quantifier bound\n" +
-	                    Values.ppr(boundSet.toString()) + ".\n" + domains[i], domains[i], c);
+	        Assert.fail(boundSet.getNonEnumerableErrorMsg(domains[i]), domains[i], c);
 	      }
 	      FormalParamNode[] farg = formals[i];
 	      if (isTuples[i]) {
@@ -3835,6 +4199,6 @@ public abstract class Tool
 	}
 
 	public static boolean isProbabilistic() {
-		return PROBABLISTIC;
+		return PROBABILISTIC;
 	}
 }

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 14:01:40 PST by lamport  
 //      modified on Wed Dec  5 15:35:42 PST 2001 by yuanyu   
 
@@ -9,8 +10,12 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.LinkedList;
 
 import tla2sany.semantic.ExprNode;
+import tla2sany.semantic.OpDeclNode;
+import tla2sany.semantic.SemanticNode;
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.MP;
@@ -20,11 +25,13 @@ import tlc2.tool.impl.Tool;
 import tlc2.tool.impl.Tool.Mode;
 import tlc2.tool.queue.IStateQueue;
 import tlc2.util.BufferedRandomAccessFile;
+import tlc2.util.Context;
 import tlc2.util.IStateWriter;
 import tlc2.util.IdThread;
 import tlc2.util.SetOfStates;
 import tlc2.util.statistics.FixedSizedBucketStatistics;
 import tlc2.util.statistics.IBucketStatistics;
+import tlc2.value.impl.CounterExample;
 import util.Assert;
 import util.Assert.TLCRuntimeException;
 import util.FileUtil;
@@ -32,7 +39,8 @@ import util.WrongInvocationException;
 
 public final class Worker extends IdThread implements IWorker, INextStateFunctor {
 
-	protected static final boolean coverage = TLCGlobals.isCoverageEnabled();
+	protected static final boolean coverage = TLCGlobals.Coverage.isActionEnabled();
+	protected static final boolean variableCoverage = TLCGlobals.Coverage.isVariableEnabled();
 	private static final int INITIAL_CAPACITY = 16;
 	
 	/**
@@ -57,14 +65,14 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private volatile int maxLevel = 0;
 
 	// SZ Feb 20, 2009: changed due to super type introduction
-	public Worker(int id, AbstractChecker tlc, String metadir, String specFile) throws IOException {
+	public Worker(int id, AbstractChecker tlc, ITool tool, String metadir, String specFile) throws IOException {
 		super(id);
 		// SZ 12.04.2009: added thread name
 		this.setName("TLC Worker " + id);
 		this.tlc = (ModelChecker) tlc;
 		this.checkLiveness = this.tlc.checkLiveness;
 		this.checkDeadlock = this.tlc.checkDeadlock;
-		this.tool = (Tool) this.tlc.tool;
+		this.tool = (Tool) tool;
 		this.mode = this.tool.getMode();
 		this.squeue = this.tlc.theStateQueue;
 		this.theFPSet = this.tlc.theFPSet;
@@ -88,9 +96,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				curState = this.squeue.sDequeue();
 				if (curState == null) {
 					synchronized (this.tlc) {
-						if(!this.tlc.setDone()) {
-							doPostConditionCheck();
-						}
+						this.tlc.setDone();
 						this.tlc.notify();
 					}
 					//TODO: finishAll not inside the synchronized block above, while
@@ -120,7 +126,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 					// A deadlock is defined as a state without (seen or unseen) successor
 					// states. In other words, evaluating the next-state relation for a state
 					// yields no states.
-	                this.tlc.doNextSetErr(curState, null, false, EC.TLC_DEADLOCK_REACHED, null);
+	                this.doNextSetErr(curState, null, false, EC.TLC_DEADLOCK_REACHED, null);
 				}
 				
 	            // Finally, add curState into the behavior graph for liveness checking:
@@ -158,14 +164,13 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private SetOfStates setOfStates;
 
 	private final boolean checkLiveness;
-	private static boolean printedLivenessErrorStack = false;
 
 	private final void doNextCheckLiveness(TLCState curState, SetOfStates liveNextStates) throws IOException {
 		final long curStateFP = curState.fingerPrint();
 
 		// Add the stuttering step:
-		liveNextStates.put(curStateFP, curState);
-		this.tlc.allStateWriter.writeState(curState, curState, true, IStateWriter.Visualization.STUTTERING);
+		liveNextStates.put(curStateFP, curState, tool);
+		this.tlc.allStateWriter.writeState(curState, curState, IStateWriter.IsUnseen, IStateWriter.Visualization.STUTTERING);
 
 		// Contrary to exceptions that are thrown during the evaluation of the init
 		// predicate and the next-state relation, the code below causes the call stack
@@ -178,14 +183,14 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		// CallStackTool cannot always be enabled at the site where exceptions
 		// originate, and c) there is no global exception handling.
 		try {
-			this.tlc.liveCheck.addNextState(tlc.tool.getLiveness(), curState, curStateFP, liveNextStates);
+			this.tlc.liveCheck.addNextState(tlc.tool.noDebug(), curState, curStateFP, liveNextStates);
 		} catch (EvalException | TLCRuntimeException origExp) {
 			synchronized (this.tlc) {
-				if (printedLivenessErrorStack) {
+				if (this.tlc.printedLivenessErrorStack) {
 					// Another worker beat us to printing an error trace.
 					return; 
 				}
-				printedLivenessErrorStack= true;
+				this.tlc.printedLivenessErrorStack= true;
 				
 				// liveCheck#addNextState throws an EvalException if, e.g., a Java module overrides throw one:
 				// For example: `Cardinality(S) ~> ...` with `S` a naturals, ...
@@ -195,7 +200,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 
 				// TODO: Try to pass DebugTool instead of tool.getLiveness to enable the TLC
 				// debugger for liveness checking.
-				final CallStackTool cTool = new CallStackTool(tlc.tool.getLiveness());
+				final CallStackTool cTool = new CallStackTool(tlc.tool.noDebug());
 				try {
 					this.tlc.liveCheck.addNextState(cTool, curState, curStateFP, liveNextStates);
 					// Regular evaluation with tlc.tool.getLiveness failed but CallStackTool
@@ -244,7 +249,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	
 	/* Statistics */
 
-	final void incrementStatesGenerated(long l) {
+	@Override
+	public final void incrementStatesGenerated(long l) {
 		this.statesGenerated += l;		
 	}
 	
@@ -382,7 +388,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			this.enumRaf = new BufferedRandomAccessFile(filename + TLCTrace.EXT, "r");
 		}
 
-		public boolean hasMoreFP() {
+		public boolean hasMoreFP() throws IOException {
 			final long fpos = this.enumRaf.getFilePointer();
 			if (fpos < this.len) {
 				return true;
@@ -415,7 +421,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		
 		try {
 			if (!this.tool.isGoodState(succState)) {
-				this.tlc.doNextSetErr(curState, succState, action);
+				this.doNextSetErr(curState, succState, action);
 				// It seems odd to subsume this under IVE, but we consider
 				// it an invariant that the values of all variables have to
 				// be defined.
@@ -432,6 +438,21 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			boolean unseen = true;
 			if (inModel) {
 				unseen = !isSeenState(curState, succState, action);
+			} else if (allStateWriter.isConstrained()) {
+				final ExprNode[] sConstraints = this.tool.getModelConstraints();
+				for (int i = 0; i < sConstraints.length; i++) {
+					if (!this.tool.isInModel(sConstraints[i], succState)) {
+						this.allStateWriter.writeState(curState, succState, IStateWriter.IsNotInModel, action,
+								sConstraints[i]);
+					}
+				}
+				final ExprNode[] aConstraints = this.tool.getActionConstraints();
+				for (int i = 0; i < aConstraints.length; i++) {
+					if (!this.tool.isInActions(aConstraints[i], curState, succState)) {
+						this.allStateWriter.writeState(curState, succState, IStateWriter.IsNotInModel, action,
+								aConstraints[i]);
+					}
+				}
 			}
 			
 			// Check if succState violates any invariant:
@@ -452,6 +473,11 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				// nor implied actions are violated. It is thus eligible
 				// for further processing by other workers.
 				this.squeue.sEnqueue(succState);
+				if (variableCoverage) { 
+					for (final OpDeclNode odn : TLCState.vars) {
+						odn.count(succState.lookup(odn.getName()));
+					}
+				}
 			}
 			return this;
 		} catch (Exception e) {
@@ -463,6 +489,15 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			throw new WrappingRuntimeException(e, succState);
 		}
 	}
+	
+	@Override
+	public TLCState addUnsatisfiedState(final TLCState curState, final Action action, final TLCState succState,
+			final SemanticNode pred, final Context c) {
+		if (this.allStateWriter.isConstrained()) {
+			this.allStateWriter.writeState(curState, succState, IStateWriter.IsNotInModel, action, pred);
+		}
+		return succState;
+	}	
 	
 	@SuppressWarnings("serial")
 	private static class WrappingRuntimeException extends RuntimeException {
@@ -486,10 +521,10 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 
 	private final boolean isSeenState(final TLCState curState, final TLCState succState, final Action action)
 			throws IOException {
-		final long fp = succState.fingerPrint();
+		final long fp = succState.fingerPrint(tool);
 		final boolean seen = this.theFPSet.put(fp);
 		// Write out succState when needed:
-		this.allStateWriter.writeState(curState, succState, !seen, action);
+		this.allStateWriter.writeState(curState, succState, seen ? IStateWriter.IsSeen : IStateWriter.IsUnseen, action);
 		if (!seen) {
 			// Write succState to trace only if it satisfies the
 			// model constraints. Do not enqueue it yet, but wait
@@ -505,7 +540,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		// For liveness checking:
 		if (this.checkLiveness || mode == Mode.MC_DEBUG)
 		{
-			this.setOfStates.put(fp, succState);
+			this.setOfStates.put(fp, succState, tool);
 		}
 		return seen;
 	}
@@ -528,7 +563,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 							return false;
                         }
                 	} else {
-						return this.tlc.doNextSetErr(curState, succState, false,
+						return this.doNextSetErr(curState, succState, false,
 								EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, this.tool.getInvNames()[k]);
                 	}
 				}
@@ -560,7 +595,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 							return false;
                        }
                     } else {
-						return this.tlc.doNextSetErr(curState, succState, false,
+						return this.doNextSetErr(curState, succState, false,
 								EC.TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
 								this.tool.getImpliedActNames()[k]);
                 	}
@@ -573,28 +608,71 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		}
         return false;
 	}
+	
+	private boolean doNextSetErr(TLCState curState, TLCState succState, boolean keep, int ec, String param) throws IOException, WorkerException {
+		synchronized (this.tlc) {
+			final boolean isConsole = !this.tlc.done;
+			final boolean doNextSetErr = this.tlc.doNextSetErr(curState, succState, keep, ec, param);
 
-	// User request: http://discuss.tlapl.us/msg03658.html
-	private final void doPostConditionCheck() {
-		final ExprNode sn = (ExprNode) this.tool.getPostConditionSpec();
-		try {
-			if (sn != null && !this.tool.isValid(sn)) {
-				// It's not an assumption because the expression doesn't appear inside
-				// an ASSUME, but good enough for this prototype.
-				MP.printError(EC.TLC_ASSUMPTION_FALSE, sn.toString());
-				// Terminate with a non-zero exit value.
-				this.tlc.setError(false, EC.TLC_ASSUMPTION_FALSE);
-			}
-		} catch (Exception e) {
-			// tool.isValid(sn) failed to evaluate...
-			MP.printError(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[] { sn.toString(), e.getMessage() });
-			this.tlc.setError(true, EC.TLC_ASSUMPTION_EVALUATION_ERROR);
+			// Invoke PostCondition
+			doPostCondition(curState, succState, isConsole);
+			
+			return doNextSetErr;
 		}
-		// The PostCheckAssumption/PostCondition cannot be stated as an ordinary invariant
-		// with the help of TLCSet/Get because the invariant will only be evaluated for
-		// distinct states, but we want it to be evaluated after state-space exploration
-		// finished.  Hacking away with TLCGet("queue") = 0 doesn't work because the queue
-		// can be empty during the evaluation of the next-state relation when a worker dequeues
-		// the last state S, that has more successor states.
+	}
+	
+	private boolean doNextSetErr(TLCState curState, TLCState succState, Action action) throws IOException, WorkerException {
+		synchronized (this.tlc) {
+			final boolean isConsole = !this.tlc.done;
+			final boolean doNextSetErr = this.tlc.doNextSetErr(curState, succState, action);
+
+			// Invoke PostCondition
+			doPostCondition(curState, succState, isConsole);
+
+			return doNextSetErr;
+		}
+	}
+	
+	private final void doPostCondition(TLCState curState, TLCState succState, final boolean isConsole) throws IOException {
+		final LinkedList<TLCStateInfo> trace = new LinkedList<>();
+		if (curState.isInitial() && succState == null) {
+			// Prevents calling tool.getState(initial, initial) in the next else-if branch.
+			trace.add(tool.getState(curState.fingerPrint()));
+		} else if (succState == null) {
+			trace.addAll(Arrays.asList(tlc.getTraceInfo(curState)));
+			trace.add(tool.getState(curState, trace.getLast().state));
+		} else if (succState.allAssigned() && succState.workerId == Short.MAX_VALUE) {
+			if (curState.isInitial()) {
+		        // Handle case where successor is fully assigned but not in the model because
+		    	// of an action- or state-constraint.
+				trace.add(tool.getState(curState.fingerPrint()));
+				trace.add(tool.getState(succState, curState));
+			} else {
+				// succState is not in the model because of an action- or state-constraint.
+				// Therefore, calling tlc.getTraceInfo(succState) would throw a NPE.
+				trace.addAll(Arrays.asList(tlc.getTraceInfo(curState)));
+				trace.add(tool.getState(curState, trace.getLast().state));
+				trace.add(tool.getState(succState, curState));
+			}
+		} else {
+			trace.addAll(Arrays.asList(tlc.getTraceInfo(succState)));
+			trace.add(tool.getState(succState, curState));
+		}
+        
+		// Evaluate the ALIAS on the actions (pairs of states) of the trace before the
+        // trace is wrapped in a CounterExample below (ALIAS won't be evaluated on a
+        // trace of length 1, i.e., just an initial state).
+        // Evaluating the ALIAS e.g. gives users a way to format a counterexample that
+        // is serialized into some custom format such as JSON with TLC's `-dumptrace`,
+        // *without* a) implementing their own `-dumptrace` exporter (see e.g. _JsonTrace.tla),
+        // while b) having the expressiveness of action- as opposed to state-level formulas.
+        for (int i = 0; i < trace.size(); i++) {
+                final TLCStateInfo s = trace.get(i);
+                final TLCStateInfo t = i + 1< trace.size() ? trace.get(i+1) : s;
+                final TLCStateInfo alias = tool.evalAlias(s, t.getOriginalState());
+                trace.set(i, alias);
+        }
+        
+        tool.checkPostConditionWithCounterExample(new CounterExample(trace, isConsole));
 	}
 }

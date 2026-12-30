@@ -3,15 +3,16 @@ package pcal;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Vector;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import pcal.ValidationCallBack.Generate;
 import pcal.exception.FileToStringVectorException;
@@ -295,6 +296,8 @@ class trans {
     private static final String TLA_TRANSLATION_COMMENT_LINE_PREFIX
     		= "\\* " + PcalParams.EndXlation1 + " " + PcalParams.EndXlation2;
     
+    private static final String LABEL_ROOT_REGEX = "[a-zA-Z][a-zA-Z0-9_]*";
+    private static final Pattern LABEL_ROOT_PATTERN = Pattern.compile(LABEL_ROOT_REGEX);
     
     /**
      * Main function called from the command line
@@ -382,24 +385,26 @@ class trans {
         *********************************************************************/
         // if (!PcalParams.fromPcalFile)
         // {
-        File file;
-        try
-        {
-            file = new File(PcalParams.TLAInputFile + ".old");
-            if (file.exists())
-            {
-                file.delete();
-            }
-            ;
-            file = new File(PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION);
-            file.renameTo(new File(PcalParams.TLAInputFile + ".old"));
-        } catch (Exception e)
-        {
-            PcalDebug.reportError("Could not rename input file " + PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION + " to "
-                    + PcalParams.TLAInputFile + ".old");
-            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+        boolean renameToOld = !PcalParams.NoOld;
+        if (renameToOld) {
+        	File file;
+        	try
+        	{
+        		file = new File(PcalParams.TLAInputFile + ".old");
+        		if (file.exists())
+        		{
+        			file.delete();
+        		}
+        		;
+        		file = new File(PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION);
+        		file.renameTo(new File(PcalParams.TLAInputFile + ".old"));
+        	} catch (Exception e)
+        	{
+        		PcalDebug.reportError("Could not rename input file " + PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION + " to "
+        				+ PcalParams.TLAInputFile + ".old");
+        		return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+        	}
         }
-        ;
         // }
 
         /*********************************************************************
@@ -1293,8 +1298,7 @@ class trans {
     * each element of inputVec written on a new line.                      *
     ***********************************************************************/
     {
-    	// TODO use Apache Commons for this
-        try (final BufferedWriter fileW = new BufferedWriter(new FileWriter(fileName))) {
+        try (final BufferedWriter fileW = Files.newBufferedWriter(Path.of(fileName))) {
             // I have no idea what Java does if you try to write a new version
             // of a read-only file. On Windows, it's happy to write it. Who
             // the hell knows what it does on other operating systems? So, something
@@ -1325,27 +1329,19 @@ class trans {
     * element is a line of the file.                                       *
     ***********************************************************************/
     {
-        final List<String> inputVec = new ArrayList<>(100);
-    	// TODO use Apache Commons for this
-        try (final BufferedReader bufferedReader = new BufferedReader(new InputStreamReader(new FileInputStream(fileName)))) {
-            String nextLine = bufferedReader.readLine();
-            while (nextLine != null) {
-                inputVec.add(nextLine);
-                nextLine = bufferedReader.readLine();
-            }
-        } catch (FileNotFoundException e) {
+        try {
+            return Files.readAllLines(Path.of(fileName));
+        } catch (NoSuchFileException e) {
             /**************************************************************
             * Input file could not be found.                              *
             **************************************************************/
-            throw new FileToStringVectorException("Input file " + fileName + " not found.");
+            throw new FileToStringVectorException("Input file " + fileName + " not found");
         } catch (IOException e) {
             /*********************************************************
             * Error while reading input file.                        *
             *********************************************************/
             throw new FileToStringVectorException("Error reading file " + fileName + ".");
         }
-        
-        return inputVec;
     }
 
     /********************* PROCESSING THE COMMAND LINE ***********************/
@@ -1599,6 +1595,9 @@ class trans {
             } else if (option.equals("-termination") || (inFile && option.equals("termination")))
             {
                 PcalParams.CheckTermination = true;
+            } else if (option.equals("-noold"))
+            {
+                PcalParams.NoOld = true;
             } else if (option.equals("-nocfg"))
             {
                 PcalParams.Nocfg = true;
@@ -1668,7 +1667,11 @@ class trans {
                 {
                     return CommandLineError("Label root must follow `-labelRoot' option");
                 }
-                PcalParams.LabelRoot = args[nextArg];
+                String labelRootArg = args[nextArg];
+                if (!LABEL_ROOT_PATTERN.matcher(labelRootArg).matches()) {
+                    return CommandLineError("Label root must be a valid PlusCal identifier (must start with a letter and contain only letters, numbers, and underscores)");
+                }
+                PcalParams.LabelRoot = labelRootArg;
             }
             // else if (option.equals("-readOnly") || (pcal && option.equals("readOnly"))) {
             // PcalParams.readOnly = true;
@@ -1697,7 +1700,7 @@ class trans {
                     {
                         throw new NumberFormatException();
                     }
-                    int a = new Integer(args[nextArg]).intValue();
+                    int a = Integer.parseInt(args[nextArg]);
                     if (a < 60)
                     {
                         throw new NumberFormatException();
@@ -1802,12 +1805,8 @@ class trans {
         {
             // cut the extension
             PcalParams.TLAInputFile = file.getPath().substring(0, file.getPath().lastIndexOf("."));
-            if (!file.exists())
-            {
-                return CommandLineError("Input file " + file.getPath() + " does not exist.");
-            }
-        } else
-        {
+        }// else
+        //{
             // aborted version 1.31 code
             // file = new File(PcalParams.TLAInputFile + ".pcal");
             // if (file.exists())
@@ -1815,14 +1814,14 @@ class trans {
             // PcalParams.fromPcalFile = true;
             // } else
             // {
-            file = new File(PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION);
-            if (!file.exists())
-            {
-                return CommandLineError("Input file " + PcalParams.TLAInputFile + ".pcal and " + file.getPath()
-                        + ".tla not found");
-            }
+            // file = new File(PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION);
+            // if (!file.exists())
+            // {
+            //    return CommandLineError("Input file " + PcalParams.TLAInputFile + ".pcal and " + file.getPath()
+            //            + ".tla not found");
             // }
-        }
+            // }
+        //}
         // file = new File(PcalParams.TLAInputFile + (PcalParams.fromPcalFile?".pcal":TLAConstants.FILE_TLA_EXTENSION));
         // if (!file.exists())
         // {

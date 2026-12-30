@@ -35,10 +35,7 @@
 		<module>tlatools/org.lamport.tlatools.consumer.distributed</module>
 
 		<!-- bundles -->
-		<module>toolbox/org.lamport.tla.toolbox.rss</module>
 		<module>toolbox/org.lamport.tla.toolbox</module>
-		<module>toolbox/org.lamport.tla.toolbox.jclouds</module>
-		<module>toolbox/org.lamport.tla.toolbox.jnlp</module>
 		<module>toolbox/org.lamport.tla.toolbox.doc</module>
 		<module>toolbox/org.lamport.tla.toolbox.editor.basic</module>
 		<module>toolbox/org.lamport.tla.toolbox.tool.prover</module>
@@ -52,22 +49,14 @@
 		<module>toolbox/org.lamport.tla.toolbox.tool.tlc.test</module>
 		<module>toolbox/org.lamport.tla.toolbox.tool.tlc.ui.test</module>
 
-		<!-- SWTBot tests -->
-		<module>toolbox/org.lamport.tla.toolbox.uitest</module>
-		<module>toolbox/org.lamport.tla.toolbox.tool.tla2tex.uitest</module>
-		<module>toolbox/org.lamport.tla.toolbox.tool.tlc.ui.uitest</module>
-
 		<!-- features -->
 		<module>tlatools/org.lamport.tlatools.feature</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.base</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.editor</module>
-		<module>toolbox/org.lamport.tla.toolbox.feature.jnlp</module>
-		<module>toolbox/org.lamport.tla.toolbox.feature.jclouds</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.help</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.prover</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.tla2tex</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.tlc</module>
-		<module>toolbox/org.lamport.tla.toolbox.feature.uitest</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.branding</module>
 		<module>toolbox/org.lamport.tla.toolbox.feature.standalone</module>
 
@@ -76,9 +65,6 @@
 
 		<!-- product related -->
 		<module>toolbox/org.lamport.tla.toolbox.product.product</module>
-
-		<!-- Finally run UI tests on fully built product (AUT) -->
-<!--		<module>toolbox/org.lamport.tla.toolbox.product.uitest</module>-->
 	</modules>
 
 	<!-- tycho requires maven >= 3.0 -->
@@ -92,7 +78,7 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
 		<!-- https://wiki.eclipse.org/Tycho/Release_Notes/1.4 -->
-		<tycho-version>1.5.1</tycho-version>
+		<tycho-version>4.0.13</tycho-version>
 
 		<!-- no default here -->
 		<tycho.test.vm.argline>-Xmx500m -Xdebug -Xrunjdwp:transport=dt_socket,address=1044,server=y,suspend=n</tycho.test.vm.argline>
@@ -164,27 +150,12 @@
 				<version>${tycho-version}</version>
 				<extensions>true</extensions>
 			</plugin>
-			<!-- Compress Toolbox plugins -->
-			<plugin>
-				<groupId>org.eclipse.tycho.extras</groupId>
-				<artifactId>tycho-pack200a-plugin</artifactId>
-				<version>${tycho-version}</version>
-				<executions>
-					<execution>
-						<id>pack200-pack</id>
-						<goals>
-							<goal>normalize</goal>
-						</goals>
-					</execution>
-				</executions>
-			</plugin>
 			<plugin>
 			<groupId>org.eclipse.tycho</groupId>
 	        	<artifactId>tycho-compiler-plugin</artifactId>
 	        	<version>${tycho-version}</version>
 			    <configuration>
-			    	<source>1.7</source>
-			    	<target>1.7</target>
+			    	<release>11</release>
 					<encoding>UTF-8</encoding>
 			    </configuration>
 			</plugin>
@@ -226,20 +197,6 @@
 			            </execution>
 			         </executions>
 			</plugin>
-			<!-- Compress Toolbox plugins -->
-			<plugin>
-				<groupId>org.eclipse.tycho.extras</groupId>
-				<artifactId>tycho-pack200b-plugin</artifactId>
-				<version>${tycho-version}</version>
-				<executions>
-					<execution>
-						<id>pack200-pack</id>
-						<goals>
-							<goal>pack</goal>
-						</goals>
-					</execution>
-				</executions>
-			</plugin>
 			<!-- Then, alter p2-metadata to make the .pack.gz
 			artifact visible from other modules -->
 			<plugin>
@@ -274,10 +231,6 @@
 					<!-- recommended: use p2-based target platform resolver -->
 					<resolver>p2</resolver>
 					<ignoreTychoRepositories>true</ignoreTychoRepositories>
-					<!-- Include the pack200 artifacts in the p2 repository. This increases
-						the size of the p2 repository (jars + pack.gz), but reduces the load on the
-						server hosting the repository as clients download the compressed pack.gz files. -->
-					<includePackedArtifacts>true</includePackedArtifacts>
 					<!-- use existing target platform definition -->
 					<target>
 					 <artifact>
@@ -294,7 +247,7 @@
 					     package that is indirectly referenced by the toolbox (indirectly via
 					     org.apache.mina.core).
 					     see http://dev.eclipse.org/mhonarc/lists/cbi-dev/msg00166.html -->
-		 			<executionEnvironment>JavaSE-11</executionEnvironment>
+		 			<executionEnvironment>org.eclipse.justj.openjdk.hotspot.jre.full-17</executionEnvironment>
 
 					<!-- configure the p2 target environments for multi-platform build -->
 					<environments>
@@ -313,11 +266,25 @@
 							<arch>x86_64</arch>
 						</environment>
 
-						<!-- Mac -->
+						<!-- Mac x86_64 -->
 						<environment>
 							<os>macosx</os>
 							<ws>cocoa</ws>
 							<arch>x86_64</arch>
+						</environment>
+
+						<!-- Mac ARM64 (Apple Silicon) -->
+						<environment>
+							<os>macosx</os>
+							<ws>cocoa</ws>
+							<arch>aarch64</arch>
+						</environment>
+
+						<!-- Linux ARM64 -->
+						<environment>
+							<os>linux</os>
+							<ws>gtk</ws>
+							<arch>aarch64</arch>
 						</environment>
 
 					</environments>

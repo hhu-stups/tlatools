@@ -47,7 +47,7 @@ public class UnsymmetricModelCheckerTestA extends ModelCheckerTestCase {
 	@Test
 	public void testSpec() {
 		// ModelChecker intends to check liveness
-		assertTrue(recorder.recordedWithStringValues(EC.TLC_LIVE_IMPLIED, "1"));
+		assertTrue(recorder.recordedWithStringValues(EC.TLC_LIVE_IMPLIED, "2"));
 		assertTrue(recorder.recordedWithStringValues(EC.TLC_INIT_GENERATED2, "2", "s", "1"));
 		
 		// ModelChecker has finished and generated the expected amount of states
@@ -57,6 +57,7 @@ public class UnsymmetricModelCheckerTestA extends ModelCheckerTestCase {
 	
 		// Assert it has found a temporal violation and a counter example
 		assertTrue(recorder.recorded(EC.TLC_TEMPORAL_PROPERTY_VIOLATED));
+		assertTrue(recorder.recordedWithStringValue(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "prop_1444366015116104000"));
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));

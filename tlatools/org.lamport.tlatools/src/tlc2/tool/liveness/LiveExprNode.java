@@ -5,6 +5,8 @@
 
 package tlc2.tool.liveness;
 
+import java.util.List;
+
 import tla2sany.semantic.LevelConstants;
 import tlc2.tool.ITool;
 import tlc2.tool.TLCState;
@@ -56,6 +58,24 @@ public abstract class LiveExprNode {
 	 */
 	public abstract boolean eval(ITool tool, TLCState s1, TLCState s2);
 
+	/**
+	 * Evaluates this temporal formula at position {@code pos} of a
+	 * lasso-shaped behavior.  The lasso consists of a finite prefix
+	 * {@code states[0..cyclePos-1]} followed by a cycle
+	 * {@code states[cyclePos..len-1]} that repeats forever.
+	 *
+	 * @param tool       the tool instance for evaluating state/action predicates
+	 * @param states     the lasso states
+	 * @param cyclePos   0-based index where the cycle begins
+	 * @param pos        current evaluation position in the lasso
+	 * @return true iff this formula holds at position {@code pos}
+	 */
+	public boolean evalOnLasso(final ITool tool, final List<TLCState> states,
+			final int cyclePos, final int pos) {
+		assert false : "evalOnLasso not implemented for " + getClass().getSimpleName();
+		return true;
+	}
+
 	/* The string representation. */
 	public final String toString() {
 		StringBuffer sb = new StringBuffer();
@@ -104,8 +124,14 @@ public abstract class LiveExprNode {
 	}
 
 	/**
-	 * This method pushes a negation all the way down to the atoms. It is
-	 * currently not used.
+	 * Normalizes a TLA+ temporal expression by pushing negations down to state/action
+	 * predicates and evaluating negated Boolean constants. This cancels double negations,
+	 * applies De Morgan's laws, and uses {@code ~[]P = <>~P} and {@code ~<>P = []~P}.
+	 *
+	 * @param hasNeg if {@code true}, negate this expression first, then normalize it;
+	 *               if {@code false}, normalize this expression as is.
+	 *               For example, for {@code ~[]P},
+	 *               {@code false} produces {@code <>~P}, whereas {@code true} produces {@code []P}.
 	 */
 	public LiveExprNode pushNeg(boolean hasNeg) {
 		if (hasNeg) {

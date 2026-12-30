@@ -2,6 +2,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -51,12 +52,12 @@ public class DefStepNode extends LevelNode {
   public OpDefNode[] getDefs() {return defs;}
 
   @Override
-  public boolean levelCheck(int iter) {
+  public boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * Level check the steps and the instantiated modules coming from       *
     * module definitions.                                                  *
     ***********************************************************************/
-    return this.levelCheckSubnodes(iter, defs) ;
+    return this.levelCheckSubnodes(iter, defs, errors) ;
    }
 
   @Override
@@ -81,22 +82,22 @@ public class DefStepNode extends LevelNode {
    }
   
   @Override
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String ret = "\n*DefStepNode:\n"
-                  + super.toString(depth)
+                  + super.toString(depth, errors)
                   + Strings.indent(2, "\ndefs:") ;
     for (int i = 0 ; i < this.defs.length; i++) {
-        ret += Strings.indent(4, this.defs[i].toString(depth-1)) ;
+        ret += Strings.indent(4, this.defs[i].toString(depth-1, errors)) ;
       } ;
     return ret;
    }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       Element e = doc.createElement("DefStepNode");
       for (int i=0; i<defs.length;i++) {
-        e.appendChild(defs[i].export(doc,context));
+        e.appendChild(defs[i].export(doc,context, filter));
       }
       return e;
     }

@@ -8,6 +8,11 @@ test-bin/
 toolbox/*/target/
 tlatools/*/target
 *.jar
+# Ignore all .jar artifacts by default, but include jars in lib dirs
+!tlatools/**/lib/
+!tlatools/**/lib/**/*.jar
+!toolbox/**/lib/
+!toolbox/**/lib/**/*.jar
 toolbox/*/farsite/*.pdf
 examples/DieHard/*.toolbox
 org.lamport.tla.toolbox.uitest/farsite/DistributedSystemModule.toolbox/
@@ -19,7 +24,6 @@ tlatools/org.lamport.tlatools/states/
 toolbox/org.lamport.tla.toolbox.product.product/plugin_customization.ini
 examples/*/states/
 general/performance/states/
-toolbox/org.lamport.tla.toolbox.jnlp/files/dist-tlc.zip
 workspace/
 states/
 states
@@ -36,5 +40,8 @@ junit[0-9]*.properties
 junitvmwatcher[0-9]*.properties
 test.jfr
 *.jfr
+Debug05SimTest.json
+Debug05SimTest.bin
 tlatools/org.lamport.tlatools/test-model/test.out
 .tlacache/
+.Rproj.user

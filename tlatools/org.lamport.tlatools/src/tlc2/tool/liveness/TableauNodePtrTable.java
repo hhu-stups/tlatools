@@ -65,6 +65,32 @@ package tlc2.tool.liveness;
  * <p>
  * Internally {@link TableauNodePtrTable} hashes the node's fingerprint to a
  * bucket address. In case of hash collision, open addressing is used.
+ * 
+ * 
+ * 
+ * Each int[] node has the following format:
+ *
+ *	+---------------------------------+
+ *	| 32 high-order bits of key       | \
+ *	+---------------------------------+  |  header
+ *	| 32 low-order bits of key        | /
+ *	+---------------------------------+
+ *	| 32 bit tidx (\in Nat)           | \
+ *	+---------------------------------+  |
+ *	| 32 high-order bits of aux info  |  |  repeated 0..N times
+ *	+---------------------------------+  |
+ *	| 32 low-order bits of aux info   |  |
+ *	+---------------------------------+ /
+ *	
+ *	The 64-bit auxiliary information is one of:
+ *	
+ *	    - UNDONE (a specific negative long with high-order bits equal to -2)
+ *	    - DONE (a specific negative long with high-order bits equal to -3)
+ *	    - a positive long representing an offset into the disk graph file
+ *
+ *  If setDone(fp) is called before any put for that fingerprint fp, only the
+ *  header will be created.
+ *
  */
 public class TableauNodePtrTable {
 
@@ -82,12 +108,14 @@ public class TableauNodePtrTable {
 	 * can only happen during liveness checking of a <b>partial</b> liveness
 	 * graph.
 	 */
-	public static final long UNDONE = 0xFFFFFFFE00000000L;
+	static final long UNDONE = 0xFFFFFFFE00000000L;
+	static final long DONE = 0xFFFFFFFD00000000L;
 	
-	private int count;
-	private int length;
-	private int thresh;
-	private int[][] nodes;
+	//@ public model \datagroup content;
+	private /*@ spec_public */ int count; //@ in content;
+	private /*@ spec_public */ int length; //@ in content;
+	private /*@ spec_public */ int thresh; //@ in content;
+	private /*@ spec_public */ int[][] nodes; //@ in content; maps nodes[*] \into content;
 
 	public TableauNodePtrTable(int size) {
 		this.count = 0;
@@ -110,6 +138,7 @@ public class TableauNodePtrTable {
 	 * <k, tidx>. Otherwise, return -1.
 	 */
 	public final long get(final long k, final int tidx) {
+		assert tidx >= -1;
 		if (count >= thresh) {
 			this.grow();
 		}
@@ -130,11 +159,25 @@ public class TableauNodePtrTable {
 		}
 	}
 
+	public final void put(final long k, final int tidx) {
+		// Writing (long) UNDONE will result in node[3] = -2,
+		// and DONE will be node[3] = -3.  isDone is
+		// true if node[3] = -2.  Method setDone also sets
+		// node[3] = - 3 to mark the node as done.
+		put(k, tidx, UNDONE, DONE);
+	}
+	
 	/**
-	 * Add <tidx, elem> into the table. If the table has already contained <k,
-	 * tidx>, overwrite the old value.
+	 * Add the triple <k, tidx, elem> into the table. If the table already contains
+	 * and entry with the composite key <k, tdix>, the old elem will be replaced with
+	 * the new one.
 	 */
 	public final void put(long k, int tidx, long elem) {
+		put(k, tidx, elem, elem);
+	}
+
+	private final void put(long k, int tidx, long addElem, long newElem) {
+		assert tidx >= -1;
 		if (this.count >= this.thresh) {
 			this.grow();
 		}
@@ -142,7 +185,7 @@ public class TableauNodePtrTable {
 		while (true) {
 			int[] node = this.nodes[loc];
 			if (node == null) {
-				this.nodes[loc] = addElem(k, tidx, elem);
+				this.nodes[loc] = addElem(k, tidx, addElem);
 				this.count++;
 				return;
 			}
@@ -159,13 +202,13 @@ public class TableauNodePtrTable {
 					// yet, thus append a new element. Technically, it means we
 					// grow the nodes array by three and insert the tableau idx
 					// and its element.
-					this.nodes[loc] = appendElem(node, tidx, elem);
+					this.nodes[loc] = appendElem(node, tidx, newElem);
 				} else {
 					// Nodes already contains an entry for the given tableau.
 					// Update its element. The element is either a pointer
 					// location, MAX_LINK, MAX_PTR or a REACHABLE mark. The
 					// previous value is overwritten.
-					putElem(this.nodes[loc], elem, cloc);
+					putElem(this.nodes[loc], addElem, cloc);
 				}
 				return;
 			}
@@ -176,12 +219,18 @@ public class TableauNodePtrTable {
 	/**
 	 * Return k's location if the table contains <k, tidx>. Otherwise, return
 	 * -1.
+	 *
+	 * This method must not resize or rehash the table because
+	 * LiveWorker.checkComponent relies on stable bucket
+	 * locations throughout the SCC acceptance scan.
 	 */
 	public final int getLoc(long k, int tidx) {
-		if (count >= thresh) {
-			this.grow();
+		assert tidx >= -1;
+		if (this.length == 0) {
+			return -1;
 		}
 		int loc = ((int) k & 0x7FFFFFFF) % this.length;
+		final int start = loc;
 		while (true) {
 			int[] node = this.nodes[loc];
 			if (node == null) {
@@ -194,6 +243,11 @@ public class TableauNodePtrTable {
 				return loc;
 			}
 			loc = (loc + 1) % this.length;
+			// A full table has no empty bucket. If the key is absent,
+			// stop after probing every bucket once.
+			if (loc == start) {
+				return -1;
+			}
 		}
 	}
 
@@ -278,6 +332,7 @@ public class TableauNodePtrTable {
 		}
 	}
 
+	//@ assignable content;
 	private final void put(int[] node) {
 		long k = getKey(node);
 		int loc = ((int) k & 0x7FFFFFFF) % this.length;
@@ -312,11 +367,14 @@ public class TableauNodePtrTable {
 	}
 
 	/* Double the table when the table is full by the threshhold. */
+	//@ requires 0 <= length;
 	private final void grow() {
-		this.length = 2 * this.length + 1;
+		this.length = (int) Math.min(2L * this.length + 1, Integer.MAX_VALUE);
 		this.thresh = (int) (this.length * 0.75);
 		int[][] oldNodes = this.nodes;
 		this.nodes = new int[this.length][];
+		//@ maintaining 0 <= i;
+		//@ loop_writes i, content;
 		for (int i = 0; i < oldNodes.length; i++) {
 			int[] node = oldNodes[i];
 			if (node != null) {
@@ -344,6 +402,7 @@ public class TableauNodePtrTable {
 	}
 
 	protected int[] addElem(long key, int tidx, long elem) {
+		assert tidx >= -1;
 		int[] node = new int[3 + getElemLength() - 1];
 		node[0] = (int) (key >>> 32);
 		node[1] = (int) (key & 0xFFFFFFFFL);
@@ -354,6 +413,7 @@ public class TableauNodePtrTable {
 	}
 
 	protected int[] appendElem(int[] node, int tidx, long elem) {
+		assert tidx >= -1;
 		int len = node.length;
 		int[] newNode = new int[len + getElemLength()];
 		System.arraycopy(node, 0, newNode, 0, len);
@@ -381,6 +441,7 @@ public class TableauNodePtrTable {
 	
 
 	public final int getIdx(int[] node, int tidx) {
+		assert tidx >= -1;
 		int len = node.length;
 		for (int i = 2; i < len; i += getElemLength()) {
 			if (node[i] == tidx) {
@@ -396,6 +457,7 @@ public class TableauNodePtrTable {
 	}
 
 	public void putElem(int[] node, long elem, int tableauIdx, int loc) {
+		assert tableauIdx >= -1;
 		node[loc + 1] = (int) (elem >>> 32);
 		node[loc + 2] = (int) (elem & 0xFFFFFFFFL);
 		// ignores tableau index
@@ -514,10 +576,12 @@ public class TableauNodePtrTable {
   						// element
   						final long elem = getElem(node, j);
   						if (AbstractDiskGraph.isFilePointer(elem)) {
-  							if (table.isDone(fp)) {
-  								buf.append("  ptr: " + elem);
-  							} else {
+  							if (elem == UNDONE) {
   								buf.append("  ptr: undone");
+  							} else if (elem == DONE) {
+  								buf.append("  ptr: done");
+  							} else {
+  								buf.append("  ptr: " + elem);
   							}
   						} else if (AbstractDiskGraph.MAX_PTR == elem){
   							buf.append(" elem: Init State");
@@ -529,7 +593,7 @@ public class TableauNodePtrTable {
   						if (predTidx != -1) {
   							buf.append(" predtidx: " + predTidx);
   						}
-  						buf.append(", isSeen: " + isSeen(node, j));
+  						buf.append(", isSeen: " + !isSeen(node, j));
   						buf.append("\n");
   					}
   				}
@@ -537,4 +601,80 @@ public class TableauNodePtrTable {
   			return buf.toString();
   		}
   	}
+
+	public String toDotViz() {
+		final StringBuffer sb = new StringBuffer();
+		sb.append("subgraph cluster_table {");
+		sb.append("graph[style=bold];");
+		sb.append("label = \"NodePtrTable\" style=\"solid\"\n");
+		sb.append("node [ labeljust=\"l\",shape=record ]\n");
+		
+		sb.append("key [label=<<table border=\"1\" cellpadding=\"2\" cellspacing=\"0\" cellborder=\"1\">\n");
+		sb.append("<tr> "
+				+ "<td BGCOLOR=\"lightblue\">fp</td> "
+				+ "<td BGCOLOR=\"lightblue\">tid</td> "
+				+ "<td BGCOLOR=\"lightblue\">idx</td> "
+				+ "<td BGCOLOR=\"lightblue\">isDone</td> "
+				+ "<td BGCOLOR=\"lightblue\">isSeen</td> "
+				+ "<td BGCOLOR=\"lightblue\">ptr</td> "
+				+ "<td BGCOLOR=\"lightblue\">pred tid</td> "
+				+ "</tr>\n");
+		
+		for (int i = 0; i < nodes.length; i++) {
+			if (nodes[i] != null) {
+				final int[] node = nodes[i];
+				
+				final long fp = ((long) node[0] << 32) | ((long) node[1] & 0xFFFFFFFFL);
+				
+				
+				int j = 2;
+				if (j == node.length - 1) {
+					sb.append(String.format(
+							"<tr> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> </tr>\n",
+							Long.toString(fp).substring(0, 6), "NA", i, isDone(fp), "NA", "NA", "NA"));
+				}
+				for (; j < node.length - 1; j+= getElemLength()) { // don't miss the ptr at the end
+
+					// tableau index
+					final int tidx = node[j];
+
+					// element
+					final String ptr; 
+					final long elem = getElem(node, j);
+					if (AbstractDiskGraph.isFilePointer(elem)) {
+						if (elem == UNDONE) {
+							ptr = "undone";
+						} else if (elem == DONE) {
+							ptr = "done";
+						} else {
+							ptr = Long.toString(elem);
+						}
+					} else if (AbstractDiskGraph.MAX_PTR == elem){
+						ptr = "Initial";
+					} else {
+						final long offset = AbstractDiskGraph.MAX_PTR + 1;
+						ptr = Long.toString(elem - offset);
+					}
+
+					
+					final int predTidx = getElemTidx(node, j);
+					final String predTid;
+					if (predTidx != -1) {
+						predTid = Integer.toString(predTidx);
+					} else {
+						predTid = "-";
+					}
+					
+					sb.append(String.format(
+							"<tr> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> <td>%s</td> </tr>\n",
+							Long.toString(fp).substring(0, 6), tidx, i, isDone(fp), !isSeen(node, j), ptr, predTid));
+				}
+			}
+		}
+		sb.append("</table>>]\n");
+
+		sb.append("}");
+		
+		return sb.toString();
+	}
 }

@@ -6,10 +6,13 @@ package tla2sany.semantic;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 
 import org.w3c.dom.Document;
@@ -39,8 +42,6 @@ public abstract class SemanticNode
 
   private static final AtomicInteger uid = new AtomicInteger();  // the next unique ID for any semantic node
 
-  protected static Errors errors;
-
   public    final int      myUID;    // the unique ID of THIS semantic node
   public    TreeNode stn;      // the concrete syntax tree node associated with THIS semantic node
   private   Object[] tools;    // each tool has a location in this array where
@@ -54,8 +55,6 @@ public abstract class SemanticNode
     this.stn = stn;
     this.tools = EmptyArr;
   }
-
-  public static void setError(Errors errs) { errors = errs; }
 
   public static String levelToString(int level) {
     switch (level) {
@@ -177,6 +176,9 @@ public abstract class SemanticNode
       return null;
   }
 
+  	public boolean hasChildren() {
+  		return !getListOfChildren().isEmpty();
+  	}
 	/**
 	 * @return Returns an empty list instead of null compared to getChildren.
 	 */
@@ -226,14 +228,27 @@ public abstract class SemanticNode
 	}
 
 	/**
-	 * @return The path in the semantic tree up to the given {@link Location}
-	 *         starting from this node. An empty {@link LinkedList} if no reachable
-	 *         {@link SemanticNode} matches the given {@link Location}.
-	 *         <p>
-	 *         {@link LinkedList#getFirst()} is the {@link SemanticNode} matching
-	 *         {@link Location}.
+	 * @see #pathTo(Location, Boolean)
 	 */
 	public LinkedList<SemanticNode> pathTo(final Location location) {
+		return pathTo(location, true);
+	}
+
+	/**
+	 * Given a location, find the path from some node in this subtree at that
+	 * location up to this node.
+	 *
+	 * @param location Find a node in this subtree matching this location.
+	 * @param requireExactLocationMatch If true, only returns the path if a
+	 *          node spans the exact given location; if false allow paths
+	 *          starting from a leaf node that completely encompasses the
+	 *          given location.
+	 * @return The path in the semantic tree starting at the node matching
+	 *         the location and moving up through parents until reaching this
+	 *         node. An empty list is returned if no node in the subtree
+	 *         matches the given location constraints.
+	 */
+	public LinkedList<SemanticNode> pathTo(final Location location, boolean requireExactLocationMatch) {
 		final ChildrenVisitor<LinkedList<SemanticNode>> visitor = walkChildren(
 				new ChildrenVisitor<LinkedList<SemanticNode>>() {
 					LinkedList<SemanticNode> pathToLoc;
@@ -248,7 +263,11 @@ public abstract class SemanticNode
 
 					@Override
 					public void preVisit(final SemanticNode node) {
-						if (location.equals(node.getLocation())) {
+						if (location.equals(node.getLocation())
+							|| (!requireExactLocationMatch
+								&& !node.hasChildren()
+								&& node.getLocation().includes(location))
+						) {
 							// node will be added to pathToLoc in postVisit!
 							pathToLoc = new LinkedList<>();
 						} else if (node instanceof OpDefNode) {
@@ -274,7 +293,8 @@ public abstract class SemanticNode
 					@Override
 					public boolean preempt(SemanticNode node) {
 						return pathToLoc != null
-								|| !node.getLocation().includes(location);
+								|| !node.getLocation()
+									.includes(location);
 					}
 
 					@Override
@@ -301,13 +321,63 @@ public abstract class SemanticNode
     visitor.preVisit(this);
     visitor.postVisit(this);
   }
+  
+  public boolean isDefinedWith(final SemanticNode sn) {
+	final ExplorerVisitor<Boolean> visitor = new ExplorerVisitor<Boolean>() {
+		private boolean cycle = false;
+		private boolean substInNode = false;
+
+		@Override
+		public void preVisit(ExploreNode exploreNode) {
+			if (exploreNode instanceof SubstInNode) {
+				//TODO This is nothing but a band-aid.
+				substInNode = true;
+			}
+			if (exploreNode == sn) {
+				cycle = true;
+			}
+		}
+			
+		public Boolean get() {
+			return cycle && !substInNode;
+		}
+	};
+	this.walkGraph(new Hashtable<>(), visitor);
+	return visitor.get();
+  }
+
+  // Replaces all occurrences of OpDefNode o with OpDefNode s.
+  public void substituteFor(final OpDefNode s, final OpDefNode o) {
+    final Set<OpApplNode> matches = new HashSet<OpApplNode>();
+	// Traverse the semantic graph starting at its root node and find all
+	// applications (OpApplNode) of o and replace them with s, except the
+	// applications of o that appear in the definition of s.
+	// TODO Is there a cheaper way to find all applications (OpApplNode) of a
+	// definition (OpDefNode)?
+	final ExplorerVisitor<Void> explorerVisitor = new ExplorerVisitor<Void>() {
+		public void preVisit(final ExploreNode en) {
+			if (en instanceof OpApplNode) {
+				final OpApplNode oan = (OpApplNode) en;
+				if (oan.getOperator() == o) {
+					if (!s.isDefinedWith(oan)) {
+						matches.add(oan);
+					}
+				}
+			}
+		}
+	};
+	this.walkGraph(new Hashtable<>(), explorerVisitor);
+	// Mutation of the semantic graph, i.e. call to resetOperator below, is delayed
+	// until *after* the graph traversal to prevent unintended side effects.
+	matches.forEach(oan -> oan.resetOperator(s));
+  }
 
   /**
    * Default implementation of toString() to be inherited by subclasses
    * of SemanticNode for implementing ExploreNode interface; the depth
    * parameter is a bound on the depth of the tree that is converted to String.
    */
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     return ("  uid: " + myUID +
 	    "  kind: " + (kind == -1 ? "<none>" : kinds[kind])
@@ -431,8 +501,8 @@ public abstract class SemanticNode
      * All nodes inherit from semantic node, which just attach location to the returned node
      */
 
-  protected Element getSemanticElement(Document doc, tla2sany.xml.SymbolContext context) {
-      throw new UnsupportedOperationException("xml export is not yet supported for: " + getClass() + " with toString: " + toString(100));
+  protected Element getSemanticElement(Document doc, tla2sany.xml.SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
+      throw new UnsupportedOperationException("xml export is not yet supported for: " + getClass());
     }
 
     /**
@@ -485,14 +555,20 @@ public abstract class SemanticNode
       e.appendChild(n);
       return e;
     }
+    protected Element appendCDATA(Document doc, String el, String txt) {
+        Element e = doc.createElement(el);
+        Node n = doc.createCDATASection(txt);
+        e.appendChild(n);
+        return e;
+      }
 
 
     /** August 2014 - TL
      * A location element is prepannded to an implementing element
      */
-  public Element export(Document doc, tla2sany.xml.SymbolContext context) {
+  public Element export(Document doc, tla2sany.xml.SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       try {
-        Element e = getSemanticElement(doc, context);
+        Element e = getSemanticElement(doc, context, filter);
         try {
           Element loc = getLocationElement(doc);
           e.insertBefore(loc,e.getFirstChild());

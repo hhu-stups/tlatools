@@ -1,5 +1,5 @@
 ---------- MODULE MCEcho ----------
-EXTENDS Echo
+EXTENDS Echo, TLC
 
 \* A tiny graph with three nodes.
 N1 == {"a", "b", "c"}
@@ -32,5 +32,11 @@ R2 == CHOOSE r \in [ N1 \X N1 -> BOOLEAN ] :
         /\ IsIrreflexive(r, N1)
 
 \* Print R to stdout at startup.
-TestSpec == PrintT(R) /\ Spec        
+TestSpec == PrintT(R) /\ Spec
+
+View ==
+	vars
+
+PostCondition ==
+    TLCSet(42, TLCGet("generated"))
 ===================================

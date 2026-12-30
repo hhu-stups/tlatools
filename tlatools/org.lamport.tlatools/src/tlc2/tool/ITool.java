@@ -36,8 +36,10 @@ import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
+import tlc2.TLCGlobals;
 import tlc2.tool.coverage.CostModel;
 import tlc2.tool.impl.ModelConfig;
+import tlc2.tool.impl.OpDefEvaluator;
 import tlc2.tool.impl.SpecProcessor;
 import tlc2.tool.impl.Tool.Mode;
 import tlc2.util.Context;
@@ -48,7 +50,7 @@ import tlc2.value.IMVPerm;
 import tlc2.value.IValue;
 import util.FilenameToStream;
 
-public interface ITool extends TraceApp {
+public interface ITool extends TraceApp, OpDefEvaluator {
 
 	Mode getMode();
 	
@@ -104,9 +106,15 @@ public interface ITool extends TraceApp {
 
 	/* This method determines if a state satisfies the model constraints. */
 	boolean isInModel(TLCState state) throws EvalException;
+	
+	boolean isInModel(final ExprNode constraint, TLCState state) throws EvalException;
 
 	/* This method determines if a pair of states satisfy the action constraints. */
 	boolean isInActions(TLCState s1, TLCState s2) throws EvalException;
+	
+	boolean isInActions(final ExprNode constraint, TLCState s1, TLCState s2) throws EvalException;
+
+	double evalReward(TLCState s1, TLCState s2, final double fallback) throws EvalException;
 
 	boolean hasStateOrActionConstraints();
 
@@ -120,6 +128,8 @@ public interface ITool extends TraceApp {
 	TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1);
 	TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm);
 
+	boolean isValid(ExprNode expr, Context ctxt);
+	
 	/* This method determines if the action predicate is valid in (s0, s1). */
 	boolean isValid(Action act, TLCState s0, TLCState s1);
 
@@ -159,6 +169,8 @@ public interface ITool extends TraceApp {
 	Context getFcnContext(IFcnLambdaValue fcn, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control,
 			CostModel cm);
 
+	Context getFcnContext(IFcnLambdaValue fcn, ExprOrOpArgNode[] args, IValue argVal, Context c);
+
 	IContextEnumerator contexts(OpApplNode appl, Context c, TLCState s0, TLCState s1, int control);
 
 	Vect<Action> getInitStateSpec();
@@ -174,6 +186,10 @@ public interface ITool extends TraceApp {
 	boolean[] getAssumptionIsAxiom();
 
 	int checkAssumptions();
+	
+	int checkPostCondition();
+	
+	int checkPostConditionWithCounterExample(IValue value);
 
 	String[] getInvNames();
 
@@ -250,7 +266,9 @@ public interface ITool extends TraceApp {
 
 	SemanticNode getViewSpec();
 
-	SemanticNode getPostConditionSpec();
+	Action[] getPostConditionSpecs();
+
+	OpDefNode getCounterExampleDef();
 
 	int getId();
 
@@ -264,13 +282,31 @@ public interface ITool extends TraceApp {
 
 	ExprNode[] getModelConstraints();
 
+	TLCStateInfo evalAlias(TLCStateInfo current, TLCState successor, Supplier<List<TLCStateInfo>> prefix);
+
+	TLCStateInfo evalAlias(TLCStateInfo curState, TLCState sucState);
+
 	TLCState evalAlias(TLCState curState, TLCState sucState);
 
 	default <T> T eval(Supplier<T> supplier) {
 		return supplier.get();
 	}
 
-	default ITool getLiveness() {
+	default ITool getDebugger() {
+		if (TLCGlobals.mainChecker != null) {
+			return TLCGlobals.mainChecker.tool;
+		}
+		if (TLCGlobals.simulator != null) {
+			return TLCGlobals.simulator.getTool();
+		}
+		return this;
+	}
+	
+	default boolean isDebugger() {
+		return false;
+	}
+
+	default ITool noDebug() {
 		return this;
 	}
 

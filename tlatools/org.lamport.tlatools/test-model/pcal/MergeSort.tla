@@ -80,11 +80,11 @@ Copied from page 166 of the 2nd edition of Robert Sedgewick's "Algorithms".
   end algorithm
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-3f24d15c1de7a8bf341d55378b5a76c0
+\* BEGIN TRANSLATION (chksum(pcal) = "e813428c" /\ chksum(tla) = "e32bbbe5")
 CONSTANT defaultInitValue
-VARIABLES a, b, pc, stack, l, r, i, j, k, m
+VARIABLES pc, a, b, stack, l, r, i, j, k, m
 
-vars == << a, b, pc, stack, l, r, i, j, k, m >>
+vars == << pc, a, b, stack, l, r, i, j, k, m >>
 
 Init == (* Global variables *)
         /\ a \in UNION {[1..N -> 1..N] : N \in 0..ArrayLen}
@@ -240,9 +240,19 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-ff6c7e89b9c9baac60a504f5cbacb5a2
+\* END TRANSLATION
 
 Invariant == 
    (pc = "Done") => \A x, y \in DOMAIN a :
                        (x < y) => a[x] \leq a[y]
+
+Sorted == pc = "Done"
+
+MergeStep == pc = "l7" /\ k' = k + 1
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["Sorted"] = 12
+       /\ p["MergeStep"] = 8
+
 =============================================================================

@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 15:29:56 PST by lamport
 //      modified on Thu Jan 10 11:22:26 PST 2002 by yuanyu
 
@@ -8,6 +9,7 @@ package tlc2.tool;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -17,7 +19,9 @@ import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TimerTask;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
@@ -31,6 +35,7 @@ import tlc2.output.MP;
 import tlc2.output.StatePrinter;
 import tlc2.tool.SimulationWorker.SimulationWorkerError;
 import tlc2.tool.SimulationWorker.SimulationWorkerResult;
+import tlc2.tool.SimulationWorker.SimulationWorkerStatistics;
 import tlc2.tool.coverage.CostModelCreator;
 import tlc2.tool.impl.FastTool;
 import tlc2.tool.impl.Tool;
@@ -40,11 +45,13 @@ import tlc2.tool.liveness.LiveCheck1;
 import tlc2.tool.liveness.LiveException;
 import tlc2.tool.liveness.NoOpLiveCheck;
 import tlc2.util.DotActionWriter;
+import tlc2.util.IdThread;
 import tlc2.util.RandomGenerator;
 import tlc2.util.Vect;
 import tlc2.util.statistics.DummyBucketStatistics;
 import tlc2.value.IValue;
 import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.CounterExample;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.IntValue;
 import tlc2.value.impl.RecordValue;
@@ -58,6 +65,10 @@ import util.UniqueString;
 
 public class Simulator {
 
+	public static boolean EXTENDED_STATISTICS = Boolean
+			.getBoolean(Simulator.class.getName() + ".extendedStatistics");
+	public static boolean EXTENDED_STATISTICS_NAIVE = Boolean
+			.getBoolean(Simulator.class.getName() + ".extendedStatistics.naive");
 	public static boolean EXPERIMENTAL_LIVENESS_SIMULATION = Boolean
 			.getBoolean(Simulator.class.getName() + ".experimentalLiveness");
 	private final String traceActions;
@@ -69,7 +80,7 @@ public class Simulator {
 	public Simulator(String specFile, String configFile, String traceFile, boolean deadlock, int traceDepth,
 			long traceNum, RandomGenerator rng, long seed, FilenameToStream resolver,
 			int numWorkers) throws IOException {
-		this(new FastTool(extracted(specFile), configFile, resolver, Tool.Mode.Simulation), "", traceFile, deadlock,
+		this(new FastTool(extracted(specFile), configFile, resolver, Tool.Mode.Simulation, new HashMap<>()), "", traceFile, deadlock,
 				traceDepth, traceNum, null, rng, seed, resolver, numWorkers);
 	}
 
@@ -84,8 +95,8 @@ public class Simulator {
 		this.tool = tool;
 
 		this.checkDeadlock = deadlock && tool.getModelConfig().getCheckDeadlock();
-		this.checkLiveness = !this.tool.livenessIsTrue();
-		this.invariants = this.tool.getInvariants();
+		this.checkLiveness = !tool.livenessIsTrue();
+		this.invariants = tool.getInvariants();
 		if (traceDepth != -1) {
 			// this.actionTrace = new Action[traceDepth]; // SZ: never read
 			// locally
@@ -100,24 +111,40 @@ public class Simulator {
 		this.rng = rng;
 		this.seed = seed;
 		this.aril = 0;
-		// Initialization for liveness checking
-		if (this.checkLiveness) {
-			if (EXPERIMENTAL_LIVENESS_SIMULATION) {
-				final String tmpDir = System.getProperty("java.io.tmpdir");
-				liveCheck = new LiveCheck(this.tool.getLiveness(), tmpDir, new DummyBucketStatistics());
-			} else {
-				liveCheck = new LiveCheck1(this.tool.getLiveness());
-			}
-		} else {
-			liveCheck = new NoOpLiveCheck(tool, metadir);
-		}
 
+		ILiveCheck liveCheck = new NoOpLiveCheck(tool, metadir);
+		final AtomicBoolean errorFound = new AtomicBoolean(false);
 		this.numWorkers = numWorkers;
 		this.workers = new ArrayList<>(numWorkers);
 		for (int i = 0; i < this.numWorkers; i++) {
-			this.workers.add(new SimulationWorker(i, this.tool, this.workerResultQueue, this.rng.nextLong(),
-					this.traceDepth, this.traceNum, this.traceActions, this.checkDeadlock, this.traceFile,
-					this.liveCheck, this.numOfGenStates, this.numOfGenTraces, this.welfordM2AndMean));
+			// Minimize thread contention by not sharing (real) ILiveCheck instances among workers.
+			if (this.checkLiveness) {
+				if (EXPERIMENTAL_LIVENESS_SIMULATION) {
+					final String tmpDir = Files.createTempDirectory(String.format("tlc-simulator-%s-", i)).toString();
+					liveCheck = new LiveCheck(tool.noDebug(), tmpDir, new DummyBucketStatistics());
+				} else {
+					liveCheck = new LiveCheck1(tool.noDebug(), errorFound, i != 0);
+				}
+			}
+			
+			final ITool t = i == 0 ? tool : tool.noDebug();
+			if (tool.isDebugger()) {
+				this.workers.add(new ExplorationWorker(i, t, this.workerResultQueue, this.rng.nextLong(),
+						this.traceDepth, this.traceNum, this.traceActions, this.checkDeadlock, this.traceFile,
+						liveCheck, this.numOfGenStates, this.numOfGenTraces, this.welfordM2AndMean));
+			} else if (Boolean.getBoolean(Simulator.class.getName() + ".rl")) {
+				this.workers.add(new RLSimulationWorker(i, t, this.workerResultQueue, this.rng.nextLong(),
+						this.traceDepth, this.traceNum, this.traceActions, this.checkDeadlock, this.traceFile,
+						liveCheck, this.numOfGenStates, this.numOfGenTraces, this.welfordM2AndMean));
+			} else if (Boolean.getBoolean(Simulator.class.getName() + ".rlaction")) {
+				this.workers.add(new RLActionSimulationWorker(i, t, this.workerResultQueue, this.rng.nextLong(),
+						this.traceDepth, this.traceNum, this.traceActions, this.checkDeadlock, this.traceFile,
+						liveCheck, this.numOfGenStates, this.numOfGenTraces, this.welfordM2AndMean));
+			} else {
+				this.workers.add(new SimulationWorker(i, t, this.workerResultQueue, this.rng.nextLong(),
+						this.traceDepth, this.traceNum, this.traceActions, this.checkDeadlock, this.traceFile,
+						liveCheck, this.numOfGenStates, this.numOfGenTraces, this.welfordM2AndMean));
+			}
 		}
 	
 		// Eagerly create the config value in case the next-state relation involves
@@ -125,7 +152,7 @@ public class Simulator {
 		// UniqueString#InternTable for every lookup. See AbstractChecker too.
 		this.config = createConfig();
 		
-		if (TLCGlobals.isCoverageEnabled()) {
+		if (TLCGlobals.isCoverageEnabled() || TLCGlobals.Coverage.isEnabled()) {
         	CostModelCreator.create(this.tool);
         }
 		
@@ -139,7 +166,6 @@ public class Simulator {
 	}
 
 	/* Fields */
-	private final ILiveCheck liveCheck;
 	private final ITool tool;
 	private final Action[] invariants; // the invariants to be checked
 	private final boolean checkDeadlock; // check deadlock?
@@ -148,7 +174,7 @@ public class Simulator {
 	// The total number of states/traces generated by all workers. May be written to
 	// concurrently, so we use a LongAdder to reduce potential contention.
 	private final LongAdder numOfGenStates = new LongAdder();
-	private final LongAdder numOfGenTraces = new LongAdder();
+	private final AtomicLong numOfGenTraces = new AtomicLong();
 	private final AtomicLong welfordM2AndMean = new AtomicLong();
 
 	// private Action[] actionTrace; // SZ: never read locally
@@ -193,9 +219,21 @@ public class Simulator {
 	 * Shut down all of the given workers and make sure they have stopped.
 	 */
 	private void shutdownAndJoinWorkers(final List<SimulationWorker> workers) throws InterruptedException {
+		// Do not wait indefinitely for other workers to terminate gracefully. Instead,
+		// forcefully terminate them if they do not shut down within 10 seconds.
+		// 
+		// For example, if a worker prints a counterexample and then calls
+		// `shutdownAndJoinWorkers` to stop the other workers, TLC should not
+		// wait too long. This prevents delays when workers take an extended time to
+		// generate successor states for a particular action (a disjunct of the
+		// next-state relation), such as an action like \E n \in 1..10000000: x' = n.
 		for (SimulationWorker worker : workers) {
+			// First signal all workers...
 			worker.interrupt();
-			worker.join();
+		}
+		for (SimulationWorker worker : workers) {
+			// ... and then wait for all workers.
+			worker.join(10_000L);
 		}
 	}
 
@@ -238,8 +276,10 @@ public class Simulator {
 					for (int j = 0; j < this.invariants.length; j++) {
 						if (!this.tool.isValid(this.invariants[j], curState)) {
 							// We get here because of invariant violation.
-							return MP.printError(EC.TLC_INVARIANT_VIOLATED_INITIAL,
-									new String[] { this.tool.getInvNames()[j], curState.toString() });
+							int err = MP.printError(EC.TLC_INVARIANT_VIOLATED_INITIAL,
+									new String[] { this.tool.getInvNames()[j], tool.evalAlias(curState, curState).toString() });
+							tool.checkPostConditionWithCounterExample(new CounterExample(curState));
+							return err;
 						}
 					}
 				} else {
@@ -266,6 +306,11 @@ public class Simulator {
 		if (this.numOfGenStates.longValue() == 0) {
 			return MP.printError(EC.TLC_NO_STATES_SATISFYING_INIT);
 		}
+		if (this.numOfGenStates.longValue() > 0 && initStates.isEmpty()) {
+			return MP.printError(EC.TLC_NO_STATES_SATISFYING_INIT_AND_CONSTRAINT);
+		}
+
+		MP.printMessage(EC.TLC_INIT_GENERATED1, String.valueOf(initStates.size()), "");
 
 		// It appears deepNormalize brings the states into a canonical form to
 		// speed up equality checks.
@@ -277,27 +322,40 @@ public class Simulator {
 		final ProgressReport report = new ProgressReport();
 		report.start();
 
+		// Wait for the progress report thread to enter its synchronized
+		// block. Because the thread holds the monitor when it signals
+		// the latch, it is guaranteed to reach wait() (releasing the
+		// monitor) before the main thread can acquire the monitor to
+		// call notify(). This prevents a lost notification when the
+		// simulation completes before the progress thread is scheduled.
+		report.ready.await();
+
 		//
 		// Start simulating.
 		//
 		this.aril = rng.getAril();
 		
-		int errorCode = simulate(initStates);
+		final SimulationWorkerResult result = simulate(initStates);
+		int errorCode = result.isError() ? result.error().errorCode : EC.NO_ERROR;
 		
-		if (errorCode == EC.NO_ERROR) {
-			// see tlc2.tool.Worker.doPostCheckAssumption()
-			final ExprNode sn = (ExprNode) this.tool.getPostConditionSpec();
-			try {
-				if (sn != null && !this.tool.isValid(sn)) {
-					MP.printError(EC.TLC_ASSUMPTION_FALSE, sn.toString());
-				}
-			} catch (Exception e) {
-				// tool.isValid(sn) failed to evaluate...
-				MP.printError(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[] { sn.toString(), e.getMessage() });
-			}
+		// see tlc2.tool.Worker.doPostCheckAssumption()
+		final int pcErrorCode;
+		if (result.isError() && result.error().hasTrace()) {
+			pcErrorCode = this.tool.checkPostConditionWithCounterExample(result.error().getCounterExample());
+		} else {
+			pcErrorCode = this.tool.checkPostCondition();
+		}
+		// Compare by exit status severity rather than raw EC code, because EC
+		// codes are not ordered by severity (e.g. TLC_POSTCONDITION_FALSE >
+		// TLC_TEMPORAL_PROPERTY_VIOLATED numerically, but liveness violations
+		// are more severe than postcondition failures).
+		if (EC.ExitStatus.errorConstantToExitStatus(pcErrorCode) > EC.ExitStatus.errorConstantToExitStatus(errorCode)) {
+			errorCode = pcErrorCode;
 		}
 
-		// Do a final progress report.
+		// Waking the progress thread serves double duty: it breaks
+		// out of the while loop (isRunning is now false) *and* triggers
+		// one final progress report before the thread exits.
 		report.isRunning = false;
 		synchronized (report) {
 			report.notify();
@@ -313,7 +371,7 @@ public class Simulator {
 		return errorCode;
 	}
 
-	protected int simulate(final StateVec initStates) throws InterruptedException {
+	protected SimulationWorkerResult simulate(final StateVec initStates) throws InterruptedException {
 		// Start up multiple simulation worker threads, each with their own unique seed.
 		final Set<Integer> runningWorkers = new HashSet<>();
 		for (int i = 0; i < this.workers.size(); i++) {
@@ -322,14 +380,17 @@ public class Simulator {
 			runningWorkers.add(i);
 		}
 
-		int errorCode = EC.NO_ERROR;
+		SimulationWorkerResult result;
 		
 		// Continuously consume results from all worker threads.
 		while (true) {
-			final SimulationWorkerResult result = workerResultQueue.take();
+			result = workerResultQueue.take();
 
 			// If the result is an error, print it.
-			if (result.isError()) {
+			if (result.workerId() == -1) {
+				runningWorkers.clear();
+				break;
+			} else if (result.isError()) {
 				SimulationWorkerError error = result.error();
 				
 				// We assume that if a worker threw an unexpected exception, there is a bug
@@ -340,15 +401,15 @@ public class Simulator {
 						// In case of a liveness error, there is no need to print out
 						// the behavior since the liveness checker should take care of that itself.
 						this.printSummary();
-						errorCode = ((LiveException)error.exception).errorCode;
+						error.errorCode = ((LiveException)error.exception).errorCode;
 					} else if (error.exception instanceof TLCRuntimeException) {
 						final TLCRuntimeException exception = (TLCRuntimeException)error.exception;
-						printBehavior(exception, error.state, error.stateTrace);
-						errorCode = exception.errorCode;
+						printBehavior(exception, error.stateTrace);
+						error.errorCode = exception.errorCode;
 					} else {
-						printBehavior(EC.GENERAL, new String[] { MP.ECGeneralMsg("", error.exception) }, error.state,
+						printBehavior(EC.GENERAL, new String[] { MP.ECGeneralMsg("", error.exception) },
 								error.stateTrace);
-						errorCode = EC.GENERAL;
+						error.errorCode = EC.GENERAL;
 					}
 					break;
 				}
@@ -359,7 +420,7 @@ public class Simulator {
 				// For certain, "fatal" errors, we shut down all workers and terminate,
 				// regardless of the "continue" parameter, since these errors likely indicate a bug in the spec.
 				if (isNonContinuableError(error.errorCode)) {
-					errorCode = error.errorCode;
+					error.errorCode = error.errorCode;
 					break;
 				}
 				
@@ -367,13 +428,13 @@ public class Simulator {
 				// first error, shutting down all workers. Otherwise, we continue receiving
 				// results from the worker threads.
 				if (!TLCGlobals.continuation) {
-					errorCode = error.errorCode;
+					error.errorCode = error.errorCode;
 					break;
 				}
 
-				if (errorCode == EC.NO_ERROR)
+				if (error.errorCode == EC.NO_ERROR)
 				{
-					errorCode = EC.GENERAL;
+					error.errorCode = EC.GENERAL;
 				}
 			}
 			// If the result is OK, this indicates that the worker has terminated, so we
@@ -389,45 +450,40 @@ public class Simulator {
 		
 		// Shut down all workers.
 		this.shutdownAndJoinWorkers(workers);
-		return errorCode;
+		return result;
 	}
 
-	protected final void printBehavior(final TLCRuntimeException exception, final TLCState state, final StateVec stateTrace) {
+	protected final void printBehavior(final TLCRuntimeException exception, final StateVec stateTrace) {
 		MP.printTLCRuntimeException(exception);
-		printBehavior(state, stateTrace);
+		printBehavior(stateTrace);
 	}
 
 	protected final void printBehavior(SimulationWorkerError error) {
-		printBehavior(error.errorCode, error.parameters, error.state, error.stateTrace);
+		printBehavior(error.errorCode, error.parameters, error.stateTrace);
 	}
 
 	/**
 	 * Prints out the simulation behavior, in case of an error. (unless we're at
 	 * maximum depth, in which case don't!)
 	 */
-	protected final void printBehavior(final int errorCode, final String[] parameters, final TLCState state, final StateVec stateTrace) {
+	protected final void printBehavior(final int errorCode, final String[] parameters, final StateVec stateTrace) {
 		MP.printError(errorCode, parameters);
-		printBehavior(state, stateTrace);
+		printBehavior(stateTrace);
 		this.printSummary();
 	}
 	
-	private final void printBehavior(final TLCState state, final StateVec stateTrace) {
-		if (this.traceDepth == Long.MAX_VALUE) {
+	private final void printBehavior(final StateVec stateTrace) {
+		if (this.traceDepth == Integer.MAX_VALUE) {
 			MP.printMessage(EC.TLC_ERROR_STATE);
-			StatePrinter.printStandaloneErrorState(state);
+			StatePrinter.printStandaloneErrorState(stateTrace.last());
 		} else {
-			if (!stateTrace.isLastElement(state)) {
-				// MAK 09/24/2019: this method is called with state being the stateTrace's
-				// last element or not.
-				stateTrace.addElement(state);
-			}
-			
 			MP.printError(EC.TLC_BEHAVIOR_UP_TO_THIS_POINT);
 			// MAK 09/24/2019: For space reasons, TLCState does not store the state's action.
 			// This is why the loop below creates TLCStateInfo instances out of the pair cur
 			// -> last to print the action's name as part of the error trace. This is
 			// especially useful for Error-Trace Explorer in the Toolbox.
 			TLCState lastState = null;
+			TLCStateInfo lastPrinted = null;
 			TLCStateInfo sinfo;
 			int omitted = 0;
 			for (int i = 0; i < stateTrace.size(); i++) {
@@ -444,9 +500,11 @@ public class Simulator {
 					sinfo = new TLCStateInfo(curState);
 				} else {
 					sinfo = new TLCStateInfo(curState);
-					StatePrinter.printInvariantViolationStateTraceState(tool.evalAlias(sinfo, sucState), lastState,
-							curState.getLevel());
+					final TLCStateInfo printed = tool.evalAlias(sinfo, sucState);
+					StatePrinter.printInvariantViolationStateTraceState(printed, lastState,
+							curState.getLevel(), i + 1 == stateTrace.size());
 					lastState = curState;
+					lastPrinted = printed;
 					continue;
 				}
 				
@@ -470,7 +528,11 @@ public class Simulator {
 				} else {
 					// print the state's actual level and not a monotonically increasing state
 					// number => Numbering will have gaps with difftrace.
-					StatePrinter.printInvariantViolationStateTraceState(tool.evalAlias(sinfo, sucState), lastState, curState.getLevel());
+					final TLCStateInfo printed = tool.evalAlias(sinfo, sucState);
+					StatePrinter.printInvariantViolationStateTraceState(printed,
+							StatePrinter.getPreviousState(printed, lastPrinted), curState.getLevel(),
+							i + 1 == stateTrace.size());
+					lastPrinted = printed;
 				}
 				lastState = curState;
 			}
@@ -490,16 +552,36 @@ public class Simulator {
 		return null;
 	}
 
+	public IValue getLocalNamedValue(UniqueString name) {
+		for (SimulationWorker w : workers) {
+			return w.getNamedRegister(name);
+		}
+		return null;
+	}
+
 	public void setAllValues(int idx, IValue val) {
 		for (SimulationWorker w : workers) {
 			w.setLocalValue(idx, val);
 		}
 	}
 
+	public void setAllNamedValues(UniqueString name, IValue val) {
+		for (SimulationWorker w : workers) {
+			w.setNamedRegister(name, val);
+		}
+	}
+
+	public List<IValue> getAllNamedValues(final UniqueString name) {
+		return workers.stream().map(w -> w.getNamedRegister(name)).collect(Collectors.toList());
+	}
+
 	public List<IValue> getAllValues(int idx) {
 		return workers.stream().map(w -> w.getLocalValue(idx)).collect(Collectors.toList());
 	}
 	
+	// TODO: Only iterates indices from workers[0].localValues; indices written
+	// exclusively by other workers are silently omitted. Iterate up to the max
+	// localValues length across all workers.
 	public final Value getAllValues() {
 		final IValue[] localValues = workers.get(0).getLocalValues();
 		
@@ -515,6 +597,23 @@ public class Simulator {
 				m.put(IntValue.gen(i), new TupleValue(vals));
 			}
 		}
+
+		return new FcnRcdValue(m);
+	}
+
+	// TODO: Only iterates keys from workers[0].namedRegisters; keys written
+	// exclusively by other workers are silently omitted. Iterate the union of
+	// key sets across all workers.
+	public final Value getAllNamedRegisterValues() {
+		final Map<Value, Value> m = new HashMap<>();
+		for (UniqueString key : workers.get(0).getNamedRegisters().keySet()) {
+			final Value[] vals = new Value[workers.size()];
+			for (int j = 0; j < vals.length; j++) {
+				vals[j] = (Value) workers.get(j).getNamedRegister(key);
+			}
+			m.put(new StringValue(key), new TupleValue(vals));
+		}
+
 		return new FcnRcdValue(m);
 	}
 
@@ -565,11 +664,15 @@ public class Simulator {
 
 		volatile boolean isRunning = true;
 
+		final CountDownLatch ready = new CountDownLatch(1);
+
 		public void run() {
-			int count = TLCGlobals.coverageInterval / TLCGlobals.progressInterval;
 			try {
+				final ExprNode periodic = tool.getSpecProcessor().getPeriodic();
+				int count = TLCGlobals.coverageInterval / TLCGlobals.progressInterval;
 				while (isRunning) {
 					synchronized (this) {
+						ready.countDown();
 						this.wait(TLCGlobals.progressInterval);
 					}
 					final long genTrace = numOfGenTraces.longValue();
@@ -588,30 +691,102 @@ public class Simulator {
 						reportCoverage();
 						count = TLCGlobals.coverageInterval / TLCGlobals.progressInterval;
 					}
-					
+
 					writeActionFlowGraph();
+
+					if (periodic != null && BoolValue.ValFalse.equals(tool.noDebug().eval(periodic))) {
+						MP.printError(EC.TLC_ASSUMPTION_FALSE, periodic.toString());
+						workerResultQueue.add(SimulationWorkerResult.OK(-1));
+					}
 				}
 			} catch (Exception e) {
 				// SZ Jul 10, 2009: changed from error to bug
 				MP.printTLCBug(EC.TLC_REPORTER_DIED, null);
+			} finally {
+				// If getSpecProcessor or any earlier step throws an exception,
+				// always tear down the latch to avoid blocking the main thread.
+				// This is a no-op if the latch was already torn down in the normal path.
+				ready.countDown();
 			}
 		}
 
 	}
 
 	private void writeActionFlowGraph() throws IOException {
-		if (traceActions == "BASIC") {
+		if ("BASIC".equals(traceActions)) {
 			writeActionFlowGraphBasic();
-		} else if (traceActions == "FULL") {
+		} else if ("FULL".equals(traceActions)) {
 			writeActionFlowGraphFull();
 		}
 	}
-	
-	private void writeActionFlowGraphFull() throws IOException {		
+
+	private static final class ActionFlowGraphSnapshot {
+		private final Action[] actions;
+		private final long[][] actionStats;
+
+		private ActionFlowGraphSnapshot(final Action[] actions, final long[][] actionStats) {
+			this.actions = actions;
+			this.actionStats = actionStats;
+		}
+	}
+
+	private enum ActionContexts { KEEP, REDUCE }
+
+	private ActionFlowGraphSnapshot getActionFlowGraphSnapshot(final ActionContexts contexts) {
 		// The number of actions is expected to be low (dozens commons and hundreds are
 		// rare). This is why the code below isn't optimized for performance.
-		final Vect<Action> initAndNext = tool.getSpecActions();
-		final int len = initAndNext.size();
+		final Vect<Action> specActions = tool.getSpecActions();
+		final int len = specActions.size();
+		final Action[] actions = new Action[len];
+		for (int i = 0; i < len; i++) {
+			actions[i] = specActions.elementAt(i);
+		}
+
+		// Element-wise sum the statistics from all workers.
+		final long[][] aggregateActionStats = new long[len][len];
+		for (SimulationWorker sw : this.workers) {
+			final long[][] workerStats = sw.statistics.actionStats;
+			for (int i = 0; i < len; i++) {
+				for (int j = 0; j < len; j++) {
+					aggregateActionStats[i][j] += workerStats[i][j];
+				}
+			}
+		}
+
+		if (contexts == ActionContexts.KEEP) {
+			return new ActionFlowGraphSnapshot(actions, aggregateActionStats);
+		}
+
+		// Reduce contexts of the same action definition to one vertex.
+		final List<Action> reducedActions = new ArrayList<>();
+		final Map<Location, Integer> actionToId = new HashMap<>();
+		final int[] actionsToDistinctActions = new int[len];
+		for (Action action : actions) {
+			Integer id = actionToId.get(action.getDefinition());
+			if (id == null) {
+				id = reducedActions.size();
+				actionToId.put(action.getDefinition(), id);
+				reducedActions.add(action);
+			}
+			actionsToDistinctActions[action.getId()] = id;
+		}
+
+		final long[][] reducedActionStats = new long[reducedActions.size()][reducedActions.size()];
+		for (int i = 0; i < len; i++) {
+			final int originActionId = actionsToDistinctActions[i];
+			for (int j = 0; j < len; j++) {
+				final int nextActionId = actionsToDistinctActions[j];
+				reducedActionStats[originActionId][nextActionId] += aggregateActionStats[i][j];
+			}
+		}
+
+		return new ActionFlowGraphSnapshot(reducedActions.toArray(new Action[reducedActions.size()]),
+				reducedActionStats);
+	}
+	
+	private void writeActionFlowGraphFull() throws IOException {		
+		final ActionFlowGraphSnapshot snapshot = getActionFlowGraphSnapshot(ActionContexts.KEEP);
+		final int len = snapshot.actions.length;
 		
 		// Clusters of actions that have the same context:
 		// CONSTANT Proc
@@ -620,7 +795,7 @@ public class Simulator {
 		// Next == \E p \in Proc : A(p)
 		final Map<String, Set<Integer>> clusters = new HashMap<>();
 		for (int i = 0; i < len; i++) {
-			final String con = initAndNext.elementAt(i).con.toString();
+			final String con = snapshot.actions[i].con.toString();
 			if (!clusters.containsKey(con)) {
 				clusters.put(con, new HashSet<>());	
 			}
@@ -637,42 +812,25 @@ public class Simulator {
 			
 			final Set<Integer> ids = cluster.getValue();
 			for (Integer id : ids) {
-				dotActionWriter.write(initAndNext.elementAt(id), id);
+				dotActionWriter.write(snapshot.actions[id], id);
 			}
 			dotActionWriter.writeSubGraphEnd();
 		}					
-		
-		// Element-wise sum the statistics from all workers.
-		long[][] aggregateActionStats = new long[len][len];
-		final List<SimulationWorker> workers = Simulator.this.workers;
-		for (SimulationWorker sw : workers) {
-			final long[][] s = sw.actionStats;
-			for (int i = 0; i < len; i++) {
-				for (int j = 0; j < len; j++) {
-					aggregateActionStats[i][j] += s[i][j];
-				}
-			}
-		}
-		
-		// Create a map from id to action name.
-		final Map<Integer, Action> idToActionName = new HashMap<>();
-		for (int i = 0; i < initAndNext.size(); i++) {
-			Action action = initAndNext.elementAt(i);
-			idToActionName.put(action.getId(), action);
-		}
 
 		// Write stats to dot file as edges between the action vertices.
 		for (int i = 0; i < len; i++) {
 			for (int j = 0; j < len; j++) {
-				long l = aggregateActionStats[i][j];
+				long l = snapshot.actionStats[i][j];
 				if (l > 0L) {
 					// LogLog l (to keep the graph readable) and round to two decimal places (to not
-					// write a gazillion decimal places truncated by graphviz anyway).
-					final double loglogWeight = Math.log10(Math.log10(l+1)); // +1 to prevent negative inf.
+					// write a gazillion decimal places truncated by graphviz anyway). The inner +1
+					// prevents negative inf and the outer one keeps the weight positive, because a
+					// weight of zero marks an arc as unseen and a negative penwidth is invalid.
+					final double loglogWeight = Math.log10(Math.log10(l + 1) + 1);
 					dotActionWriter.write(i, j,
 							BigDecimal.valueOf(loglogWeight).setScale(2, RoundingMode.HALF_UP)
 							.doubleValue());
-				} else if (!idToActionName.get(j).isInitPredicate()) {
+				} else if (!snapshot.actions[j].isInitPredicate()) {
 					// Only draw an unseen arc if the sink is not an initial prediate.
 					dotActionWriter.write(i, j);
 				}
@@ -684,72 +842,31 @@ public class Simulator {
 	}
 
 	private void writeActionFlowGraphBasic() throws IOException {
-		// The number of actions is expected to be low (dozens commons and hundreds a
-		// rare). This is why the code below isn't optimized for performance.
-		final Vect<Action> initAndNext = tool.getSpecActions();
-		final int len = initAndNext.size();
-		
-		// Element-wise sum the statistics from all workers.
-		long[][] aggregateActionStats = new long[len][len];
-		final List<SimulationWorker> workers = Simulator.this.workers;
-		for (SimulationWorker sw : workers) {
-			final long[][] s = sw.actionStats;
-			for (int i = 0; i < len; i++) {
-				for (int j = 0; j < len; j++) {
-					aggregateActionStats[i][j] += s[i][j];
-				}
-			}
-		}
-		
-		// Create mappings from distinct ids to action ids and name.
-		final Map<Integer, Action> idToAction = new HashMap<>();
-		final Map<Location, Integer> actionToId = new HashMap<>();
-		for (int i = 0; i < initAndNext.size(); i++) {
-			final Action action = initAndNext.elementAt(i);
-			
-			if (!actionToId.containsKey(action.getDefinition())) {
-				int id = idToAction.size();
-				idToAction.put(id, action);
-				actionToId.put(action.getDefinition(), id);
-			}
-		}
-		final Map<Integer, Integer> actionsToDistinctActions = new HashMap<>();
-		for (int i = 0; i < initAndNext.size(); i++) {
-			final Action action = initAndNext.elementAt(i);
-			actionsToDistinctActions.put(action.getId(), actionToId.get(action.getDefinition()));
-		}
+		final ActionFlowGraphSnapshot snapshot = getActionFlowGraphSnapshot(ActionContexts.REDUCE);
+		final int len = snapshot.actions.length;
 		
 		// Override previous basic file.
 		final DotActionWriter dotActionWriter = new DotActionWriter(
 				Simulator.this.tool.getRootName() + "_actions.dot", "");
 
 		// Identify actions in the dot file.
-		idToAction.forEach((id, a) -> dotActionWriter.write(a, id));
-		
-		// Having the aggregated action stats, reduce it to account for only
-		// the distinct action names.
-		long[][] reducedAggregateActionStats = new long[idToAction.size()][idToAction.size()];
 		for (int i = 0; i < len; i++) {
-			// Find origin id.
-			final int originActionId = actionsToDistinctActions.get(i);
-			for (int j = 0; j < len; j++) {
-				// Find next id.
-				final int nextActionId = actionsToDistinctActions.get(j);
-				reducedAggregateActionStats[originActionId][nextActionId] += aggregateActionStats[i][j];
-			}
+			dotActionWriter.write(snapshot.actions[i], i);
 		}
 
 		// Write stats to dot file as edges between the action vertices.
-		for (int i = 0; i < idToAction.size(); i++) {
-			for (int j = 0; j < idToAction.size(); j++) {
-				long l = reducedAggregateActionStats[i][j];
+		for (int i = 0; i < len; i++) {
+			for (int j = 0; j < len; j++) {
+				long l = snapshot.actionStats[i][j];
 				if (l > 0L) {
 					// LogLog l (to keep the graph readable) and round to two decimal places (to not
-					// write a gazillion decimal places truncated by graphviz anyway).
-					final double loglogWeight = Math.abs(Math.log10(Math.log10(l + 1))); // +1 to prevent negative inf.
+					// write a gazillion decimal places truncated by graphviz anyway). The inner +1
+					// prevents negative inf and the outer one keeps the weight positive, because a
+					// weight of zero marks an arc as unseen and a negative penwidth is invalid.
+					final double loglogWeight = Math.log10(Math.log10(l + 1) + 1);
 					dotActionWriter.write(i, j,
 							BigDecimal.valueOf(loglogWeight).setScale(2, RoundingMode.HALF_UP).doubleValue());
-				} else if (!idToAction.get(j).isInitPredicate()) {
+				} else if (!snapshot.actions[j].isInitPredicate()) {
 					// Only draw an unseen arc if the sink is not an initial prediate.
 					dotActionWriter.write(i, j);
 				}
@@ -769,24 +886,14 @@ public class Simulator {
 			return workers.get(0).getTrace(s);
 		}
 	}
-
-	public final StateVec getTrace() {
+	
+	public final StateVec getUncompressedTrace(final TLCState s) {
 		if (Thread.currentThread() instanceof SimulationWorker) {
 			final SimulationWorker w = (SimulationWorker) Thread.currentThread();
-			return w.getTrace();
+			return w.getUncompressedTrace(s);
 		} else {
 			assert numWorkers == 1 && workers.size() == numWorkers;
-			return workers.get(0).getTrace();
-		}
-	}
-
-	public TLCStateInfo[] getTraceInfo(final int level) {
-		if (Thread.currentThread() instanceof SimulationWorker) {
-			final SimulationWorker w = (SimulationWorker) Thread.currentThread();
-			return w.getTraceInfo(level);
-		} else {
-			assert numWorkers == 1 && workers.size() == numWorkers;
-			return workers.get(0).getTraceInfo(level);
+			return workers.get(0).getUncompressedTrace(s);
 		}
 	}
 	
@@ -810,32 +917,56 @@ public class Simulator {
 		return this.traceDepth;
 	}
 
-	public final Value getWorkerStatistics() {
+	public final SimulationWorkerStatistics getWorkerStatistics() {
 		if (Thread.currentThread() instanceof SimulationWorker) {
 			final SimulationWorker w = (SimulationWorker) Thread.currentThread();
-			return w.getWorkerStatistics();
+			return w.statistics;
 		} else {
-			assert numWorkers == 1 && workers.size() == numWorkers;
-			return workers.get(0).getWorkerStatistics();
+			return workers.get(0).statistics;
 		}	
 	}
 	
-	public final Value getStatistics() {
-		final UniqueString[] n = new UniqueString[4];
+	public final Value getStatistics(final TLCState s) {
+		final UniqueString[] n = new UniqueString[11];
 		final Value[] v = new Value[n.length];
 		
+		final long genTrace = numOfGenTraces.longValue();
 		n[0] = TLCGetSet.TRACES;
-		v[0] = TLCGetSet.narrowToIntValue(numOfGenTraces.longValue());
+		v[0] = IntValue.narrowToIntValue(genTrace);
 		
 		n[1] = TLCGetSet.DURATION;
-		v[1] = TLCGetSet.narrowToIntValue((System.currentTimeMillis() - startTime) / 1000L);
+		v[1] = IntValue.narrowToIntValue((System.currentTimeMillis() - startTime) / 1000L);
 
 		n[2] = TLCGetSet.GENERATED;
-		v[2] = TLCGetSet.narrowToIntValue(numOfGenStates.longValue());
+		v[2] = IntValue.narrowToIntValue(numOfGenStates.longValue());
 
 		n[3] = TLCGetSet.BEHAVIOR;
-		v[3] = getWorkerStatistics();
+		v[3] = getWorkerStatistics().getTraceStatistics(s);
+
+		n[4] = TLCGetSet.WORKER;
+		v[4] = IntValue.gen(Thread.currentThread() instanceof IdThread ? IdThread.GetId() : 0);
+
+		n[5] = TLCGetSet.DISTINCT;
+		v[5] = getWorkerStatistics().getDistinctStates();
 		
+		n[6] = TLCGetSet.DISTINCT_VALUES;
+		v[6] = getWorkerStatistics().getDistinctValues();
+		
+		n[7] = TLCGetSet.RETRIES;
+		v[7] = getWorkerStatistics().getNextRetries();
+		
+		n[8] = TLCGetSet.SPEC_ACTIONS;
+		v[8] = getWorkerStatistics().getActions();
+		
+		final long m2AndMean = welfordM2AndMean.get();
+		final long mean = m2AndMean & 0x00000000FFFFFFFFL; // could be int.
+		n[9] = TLCGetSet.LEVEL_MEAN;
+		v[9] = IntValue.narrowToIntValue(mean);
+
+		final long m2 = m2AndMean >>> 32;
+		n[10] = TLCGetSet.LEVEL_VARIANCE;
+		v[10] = IntValue.narrowToIntValue(Math.round(m2 / (genTrace + 1d)));// Var(X),  +1 to prevent div-by-zero.
+
 		return new RecordValue(n, v, false);
 	}
 
@@ -844,7 +975,7 @@ public class Simulator {
 	}
 
 	private final Value createConfig() {
-		final UniqueString[] n = new UniqueString[8];
+		final UniqueString[] n = new UniqueString[9];
 		final Value[] v = new Value[n.length];
 		
 		n[0] = TLCGetSet.MODE;
@@ -869,8 +1000,21 @@ public class Simulator {
 		v[6] = IntValue.gen(numWorkers);
 
 		n[7] = TLCGetSet.INSTALL;
-		v[7] = new StringValue(TLCGlobals.getInstallLocation());
+		v[7] = new StringValue(TLCGlobals.Version.installLocation());
+
+		n[8] = TLCGetSet.SCHED;
+		v[8] = new StringValue(getScheduler());
 		
 		return new RecordValue(n, v, false);
+	}
+	
+	private static String getScheduler() {
+		if (Boolean.getBoolean(Simulator.class.getName() + ".rl")) {
+			return "rl";
+		} else if (Boolean.getBoolean(Simulator.class.getName() + ".rlaction")) {
+			return "rlaction";
+		} else {
+			return "random";
+		}
 	}
 }

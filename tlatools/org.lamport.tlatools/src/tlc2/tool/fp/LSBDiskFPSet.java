@@ -1,4 +1,5 @@
 // Copyright (c) 2012 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 
 package tlc2.tool.fp;
 
@@ -37,8 +38,12 @@ public class LSBDiskFPSet extends HeapBasedDiskFPSet {
 		@Override
 		protected void prepareTable() {
 			// Verify tblCnt is still within positive Integer.MAX_VALUE bounds
-			int cnt = (int) getTblCnt();
-			Assert.check(cnt > 0, EC.GENERAL);
+			final long tblCnt = getTblCnt();
+			int cnt = (int) tblCnt;
+			Assert.check(cnt > 0 && cnt == tblCnt, EC.GENERAL, String.format(
+					"LSBDiskFPSet cannot flush %d in-memory fingerprints to disk because they exceed "
+							+ "the maximum Java array length; reduce -fpmem or use the default fingerprint set (MSBDiskFPSet).",
+					tblCnt));
 			
 			// Why not sort this.tbl in-place rather than doubling memory
 			// requirements by copying to clone array and subsequently sorting it?
@@ -77,7 +82,7 @@ public class LSBDiskFPSet extends HeapBasedDiskFPSet {
 		 * @see tlc2.tool.fp.DiskFPSet.Flusher#mergeNewEntries(java.io.RandomAccessFile, java.io.RandomAccessFile)
 		 */
 		@Override
-		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, RandomAccessFile outRAF) throws IOException {
+		protected void mergeNewEntries(BufferedRandomAccessFile[] inRAFs, BufferedRandomAccessFile outRAF) throws IOException {
 			final int buffLen = buff.length;
 
 			// Precompute the maximum value of the new file

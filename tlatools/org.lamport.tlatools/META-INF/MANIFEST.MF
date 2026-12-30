@@ -7,10 +7,10 @@ Export-Package: pcal,
  pcal.exception,
  tla2sany,
  tla2sany.StandardModules,
- tla2sany.configuration,
  tla2sany.drivers,
  tla2sany.explorer,
  tla2sany.modanalyzer,
+ tla2sany.output,
  tla2sany.parser,
  tla2sany.semantic,
  tla2sany.st,
@@ -35,19 +35,23 @@ Export-Package: pcal,
  tlc2.tool.queue,
  tlc2.util,
  tlc2.value,
- util
+ util,
+ formatter,
+ formatter.constructs,
+ formatter.constructs.impl,
+ formatter.exceptions
 Bundle-Vendor: Leslie Lamport, Markus Alexander Kuppe
 Bundle-RequiredExecutionEnvironment: JavaSE-11,
  JavaSE-1.8
 Eclipse-BundleShape: dir
-Require-Bundle: org.aspectj.runtime;bundle-version="1.6.0";resolution:=optional;x-installation:=greedy,
- org.junit;bundle-version="4.12.0";resolution:=optional;x-installation:=greedy,
+Require-Bundle: org.junit;bundle-version="4.12.0";resolution:=optional;x-installation:=greedy,
  javax.mail;bundle-version="1.4.0";resolution:=optional,
- org.easymock;bundle-version="2.4.0";resolution:=optional,
- org.jline.reader;bundle-version="3.14.1";resolution:=optional,
- org.jline.terminal;bundle-version="3.14.1";resolution:=optional,
+ org.jline.console;bundle-version="3.25.0";resolution:=optional,
+ org.jline.builtins;bundle-version="3.25.0";resolution:=optional,
+ org.jline.reader;bundle-version="3.25.0";resolution:=optional,
+ org.jline.terminal;bundle-version="3.25.0";resolution:=optional,
  com.google.gson;bundle-version="2.8.6";resolution:=optional,
- org.eclipse.lsp4j.jsonrpc;bundle-version="0.10.0";resolution:=optional,
- org.eclipse.lsp4j.debug;bundle-version="0.10.0";resolution:=optional
+ org.eclipse.lsp4j.jsonrpc;bundle-version="0.12.0";resolution:=optional,
+ org.eclipse.lsp4j.debug;bundle-version="0.12.0";resolution:=optional
 Bundle-ClassPath: .
 Automatic-Module-Name: org.lamport.tlatools

@@ -6,13 +6,14 @@
 
 package tlc2.value.impl;
 
+import tla2sany.semantic.ExprNode;
 import tlc2.tool.FingerprintException;
 import tlc2.value.IValue;
 import tlc2.value.Values;
 import util.Assert;
 
 public class UserValue extends Value {
-  public UserObj userObj;
+  public final UserObj userObj;
 
   public UserValue(UserObj obj) { this.userObj = obj; }
 
@@ -124,17 +125,6 @@ public class UserValue extends Value {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
   /* The string representation. */
   @Override
   public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
@@ -147,4 +137,11 @@ public class UserValue extends Value {
     }
   }
 
+	@Override
+	public String getNonEnumerableErrorMsg(final ExprNode exprNode) {
+		if (userObj.getNonEnumerableErrorMsg(exprNode) != null) {
+			return userObj.getNonEnumerableErrorMsg(exprNode);
+		}
+		return super.getNonEnumerableErrorMsg(exprNode);
+	}	
 }

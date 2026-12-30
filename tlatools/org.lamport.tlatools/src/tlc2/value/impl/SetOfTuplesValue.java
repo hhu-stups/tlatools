@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Sat 23 February 2008 at 10:18:39 PST by lamport
 //      modified on Fri Aug 10 15:09:59 PDT 2001 by yuanyu
@@ -17,12 +18,24 @@ import tlc2.value.IValueOutputStream;
 import tlc2.value.Values;
 import util.Assert;
 
-public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
+/**
+ * The Cartesian product S_1 \X S_2 \X ... \X S_n, whose elements are the n-tuples
+ * <<e_1, e_2, ..., e_n>> with e_i \in S_i.
+ */
+public class SetOfTuplesValue extends SetOfFcnsOrRcdsValue implements Enumerable {
+  // One set per component instead of nesting two-component values, because an
+  // n-ary Cartesian product is a set of n-tuples and not a set of nested pairs:
+  //
+  // THEOREM \A S, T, U : \A s \in S, t \in T, u \in U : S \X T \X U # (S \X T) \X U
+  //
+  // e.g. {1} \X {2} \X {3} = {<<1, 2, 3>>}, whereas the elements of
+  // ({1} \X {2}) \X {3} = {<<<<1, 2>>, 3>>} have the domain 1..2.
   public final Value[] sets;
-  protected SetEnumValue tupleSet;
+  protected volatile SetEnumValue tupleSet;
 
   /* Constructor */
   public SetOfTuplesValue(Value[] sets) {
+	  assert sets.length > 0; // \X takes two or more components, i.e. there is no nullary product; see tlc2.tool.Tool.evalAppl(OpApplNode, Context, TLCState, TLCState, int) case for OPCODE_cp
     this.sets = sets;
     this.tupleSet = null;
   }
@@ -31,6 +44,8 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
 	  this.cm = cm;
   }
 
+  // Unused and scheduled for removal: it builds a unary product, which no TLA+
+  // expression denotes. Tighten the assert above to "> 1" once it is gone.
   public SetOfTuplesValue(Value val) {
 	  this(new Value[1]);
     this.sets[0] = val;
@@ -48,8 +63,7 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
   @Override
   public final int compareTo(Object obj) {
     try {
-      this.convertAndCache();
-      return this.tupleSet.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -76,8 +90,7 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
         }
         return true;
       }
-      this.convertAndCache();
-      return this.tupleSet.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -85,6 +98,30 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
+  // THEOREM ESE_TupleSetMember ==
+  //   ASSUME NEW S, NEW T, NEW t
+  //   PROVE  t \in S \X T <=> /\ t = [x \in DOMAIN t |-> t[x]]
+  //                           /\ DOMAIN t = 1..2
+  //                           /\ t[1] \in S
+  //                           /\ t[2] \in T
+  //
+  // DOMAIN t = 1..2 is why toTuple accepts a function whose domain is 1..n, i.e.
+  // a product is a set of functions:
+  //
+  // THEOREM ESE_TupleSetIsFcnSet ==
+  //   ASSUME NEW S
+  //   PROVE  S \X S = [1..2 -> S]
+  //
+  // A function whose domain is an interval other than 1..2 is not an element of
+  // S \X T, whence the comparison of the lengths below, whereas a value whose
+  // domain is no set of integers is not a tuple at all, which TLC reports as an
+  // error.
+  //
+  // Both theorems are the case n = 2 of the claim about S_1 \X ... \X S_n. A
+  // theorem has to fix n because TLA+ requires the components of a product to be
+  // written out; an arbitrary n has to be stated as a set of functions on 1..n,
+  // i.e. as a construct other than the one that the loop below decides membership
+  // for. The loop runs for any n >= 2, which is what \X yields.
   @Override
   public final boolean member(Value elem) {
     try {
@@ -98,8 +135,9 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
                 "\nis in the set of tuples:\n" + Values.ppr(this.toString()), getSource());
         }
         if (fcn.intv != null) return false;
-        for (int i = 0; i < fcn.domain.length; i++) {
-          if (!(fcn.domain[i] instanceof IntValue)) {
+        final Value[] domain = fcn.snapshot().domain;
+        for (int i = 0; i < domain.length; i++) {
+          if (!(domain[i] instanceof IntValue)) {
             Assert.fail("Attempted to check if non-tuple\n" + Values.ppr(elem.toString()) +
                   "\nis in the set of tuples:\n" + Values.ppr(this.toString()), getSource());
           }
@@ -121,15 +159,30 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW S, NEW T, IsFiniteSet(S), IsFiniteSet(T)
+  //         PROVE  IsFiniteSet(S \X T)
+  //
+  // THEOREM ESE_TupleSetEmptyFinite ==
+  //   ASSUME NEW S, NEW T, S = {} \/ T = {}
+  //   PROVE  IsFiniteSet(S \X T)
+  //
+  // An empty component makes the product {} whatever the others are, so the
+  // loop reads every component to find the empty one rather than stopping at
+  // the first component that is not finite. isEmpty is only asked of a
+  // component that isFinite has answered for, because an empty set is finite,
+  // and asking one that TLC cannot enumerate, such as Nat \ {0}, would fail.
   @Override
   public final boolean isFinite() {
     try {
+      boolean allFinite = true;
       for (int i = 0; i < this.sets.length; i++) {
-        if (!this.sets[i].isFinite()) {
-          return false;
+        if (this.sets[i].isFinite()) {
+          if (this.sets[i].isEmpty()) { return true; }
+        } else {
+          allFinite = false;
         }
       }
-      return true;
+      return allFinite;
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -167,9 +220,19 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW S, NEW T, IsFiniteSet(S), IsFiniteSet(T)
+  //         PROVE  /\ IsFiniteSet(S \X T)
+  //                /\ Cardinality(S \X T) = Cardinality(S) * Cardinality(T)
+  //
+  // The loop below is that product over any number of components, which is why
+  // this class computes the size without enumerating the set. isFinite above is
+  // the IsFiniteSet conjunct.
   @Override
   public final int size() {
     try {
+      if (this.isEmpty()) {
+        return 0;
+      }
       long sz = 1;
       for (int i = 0; i < this.sets.length; i++) {
         sz *= this.sets[i].size();
@@ -186,18 +249,53 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
+	@Override
+	protected boolean needBigInteger() {
+		if (this.isEmpty()) {
+			return false;
+		}
+		long sz = 1;
+		for (int i = 0; i < sets.length; i++) {
+			sz *= sets[i].size();
+			if (sz < -2147483648 || sz > 2147483647) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@Override
+	protected Product product() {
+		return new TupleProduct();
+	}
+
+	final class TupleProduct extends Product {
+
+		// S_1 \X ... \X S_n is the product of one set per component, i.e. the radix of a
+		// digit is the cardinality of the component it belongs to.
+		@Override
+		SetEnumValue[] constituents() {
+			final SetEnumValue[] constituents = new SetEnumValue[sets.length];
+			for (int i = 0; i < sets.length; i++) {
+				constituents[i] = (SetEnumValue) sets[i].toSetEnum();
+			}
+			return constituents;
+		}
+
+		@Override
+		Value elementOf(final Value[] components) {
+			return new TupleValue(components, cm);
+		}
+	}
+
   @Override
   public final boolean isNormalized() {
     try {
-      if (this.tupleSet == null || this.tupleSet == SetEnumValue.DummyEnum) {
-        for (int i = 0; i < this.sets.length; i++) {
-          if (!this.sets[i].isNormalized()) {
-            return false;
-          }
-        }
-        return true;
+      final SetEnumValue tupleSet = this.tupleSet;
+      if (tupleSet == null) {
+        return this.setsNormalized();
       }
-      return this.tupleSet.isNormalized();
+      return tupleSet.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -205,16 +303,26 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
+  private final boolean setsNormalized() {
+    for (int i = 0; i < this.sets.length; i++) {
+      if (!this.sets[i].isNormalized()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @Override
   public final Value normalize() {
     try {
-      if (this.tupleSet == null || this.tupleSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue tupleSet = this.tupleSet;
+      if (tupleSet == null) {
         for (int i = 0; i < this.sets.length; i++) {
           this.sets[i].normalize();
         }
       }
       else {
-        this.tupleSet.normalize();
+        tupleSet.normalize();
       }
       return this;
     }
@@ -229,12 +337,6 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
 	    try {
       for (int i = 0; i < sets.length; i++) {
           sets[i].deepNormalize();
-        }
-        if (tupleSet == null) {
-          tupleSet = SetEnumValue.DummyEnum;
-        }
-        else if (tupleSet != SetEnumValue.DummyEnum) {
-          tupleSet.deepNormalize();
         }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
@@ -261,23 +363,11 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
   /* The fingerprint  */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.tupleSet.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -288,8 +378,7 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.tupleSet.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -297,29 +386,30 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
     }
   }
 
-  private final void convertAndCache() {
-    if (this.tupleSet == null) {
-      this.tupleSet = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  private final SetEnumValue convertAndCache() {
+    SetEnumValue tupleSet = this.tupleSet;
+    if (tupleSet == null) {
+      tupleSet = (SetEnumValue) this.toSetEnum();
+      tupleSet.deepNormalize();
+      this.tupleSet = tupleSet;
     }
-    else if (this.tupleSet == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.tupleSet == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.tupleSet == SetEnumValue.DummyEnum) { this.tupleSet = val; }
-      }
-    }
+    return tupleSet;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.tupleSet != null && this.tupleSet != SetEnumValue.DummyEnum) {
-        return this.tupleSet;
+      final SetEnumValue tupleSet = this.tupleSet;
+      if (tupleSet != null) {
+        return tupleSet;
       }
+      // Not this.isNormalized(), which reads the cache that another worker may
+      // publish during the enumeration below.
+      final boolean isNorm = this.setsNormalized();
       ValueVec vals = new ValueVec();
       ValueEnumeration Enum = this.elements();
       Value elem;
@@ -327,36 +417,40 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
         vals.addElement(elem);
       }
       if (coverage) {cm.incSecondary(vals.size());}
-      return new SetEnumValue(vals, this.isNormalized(), cm);
+      return new SetEnumValue(vals, isNorm, cm);
   }
 
   @Override
   public final void write(final IValueOutputStream vos) throws IOException {
-	  tupleSet.write(vos);
+	  convertAndCache().write(vos);
   }
 
   /* The string representation of the value. */
   @Override
   public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
     try {
-      boolean unlazy = TLCGlobals.expand;
+      Value val = null;
       try {
-        if (unlazy) {
+        if (TLCGlobals.expand) {
           long sz = 1;
           for (int i = 0; i < this.sets.length; i++) {
-            sz *= this.sets[i].size();
-            if (sz < -2147483648 || sz > 2147483647) {
-              unlazy = false;
+            final int csz = this.sets[i].size();
+            if (csz == 0) {
+              sz = 0;
               break;
             }
+            if (sz <= 2147483647) {
+              sz *= csz;
+            }
           }
-          unlazy = sz < TLCGlobals.enumBound;
+          if (sz < TLCGlobals.enumBound) {
+            val = this.toSetEnum();
+          }
         }
       }
-      catch (Throwable e) { if (swallow) unlazy = false; else throw e; }
+      catch (Throwable e) { if (!swallow) throw e; }
 
-      if (unlazy) {
-        Value val = this.toSetEnum();
+      if (val != null) {
         return val.toString(sb, offset, swallow);
       }
       else {
@@ -383,10 +477,16 @@ public class SetOfTuplesValue extends EnumerableValue implements Enumerable {
   @Override
   public final ValueEnumeration elements() {
     try {
-      if (this.tupleSet == null || this.tupleSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue tupleSet = this.tupleSet;
+      if (tupleSet == null) {
+        // s1 \X s2 ... \X sn = {} <=> \E i : si = {}, which decides emptiness
+        // without the enumeration of s1..si that Enumerator below needs.
+        if (this.isEmpty()) {
+          return EMPTY_ENUMERATION;
+        }
         return new Enumerator();
       }
-      return this.tupleSet.elements();
+      return tupleSet.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }

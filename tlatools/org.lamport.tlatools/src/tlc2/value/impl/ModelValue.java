@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.util.Enumeration;
 import java.util.Hashtable;
 
+import tlc2.output.EC;
 import tlc2.tool.FingerprintException;
 import tlc2.util.FP64;
 import tlc2.value.IMVPerm;
@@ -76,13 +77,17 @@ public class ModelValue extends Value implements IModelValue {
   // SZ Mar 9, 2009: public accessed field, this will cause troubles
   public static ModelValue[] mvs;
 
-  public UniqueString val;
-  public int index;
-  public char type;  // type = 0 means untyped.
+  public final UniqueString val;
+  public final int index;
+  public final char type;  // type = 0 means untyped.
 
   /* Constructor */
   private ModelValue(String val) {
     // SZ 11.04.2009: changed access method
+    if (count > Short.MAX_VALUE) {
+      Assert.fail(EC.TLC_FEATURE_UNSUPPORTED, "TLC supports at most " + (Short.MAX_VALUE + 1)
+          + " model values, but model value " + val + " exceeds this limit.");
+    }
     this.val = UniqueString.uniqueStringOf(val);
     this.index = count++;
     if (   (val.length() > 2)
@@ -349,18 +354,6 @@ public class ModelValue extends Value implements IModelValue {
 
   @Override
   public final IValue deepCopy() { return this; }
-
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return ((val instanceof ModelValue) &&
-        this.val.equals(((ModelValue)val).val));
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
 
 	@Override
 	public void write(IValueOutputStream vos) throws IOException {

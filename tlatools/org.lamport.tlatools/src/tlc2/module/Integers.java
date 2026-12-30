@@ -5,6 +5,7 @@
 
 package tlc2.module;
 
+import tla2sany.semantic.ExprNode;
 import tlc2.output.EC;
 import tlc2.tool.EvalException;
 import tlc2.tool.impl.TLARegistry;
@@ -156,14 +157,15 @@ public class Integers extends UserObj implements ValueConstants
         {
             throw new EvalException(EC.TLC_MODULE_DIVISION_BY_ZERO);
         }
-        if (x.val == -2147483648 && y.val == -1)
+        if (y.val < 0)
         {
-            throw new EvalException(EC.TLC_MODULE_OVERFLOW, "-2147483648 \\div -1");
+            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "\\div",
+                    "positive number", y.toString() });
         }
         int n1 = x.val;
         int n2 = y.val;
         int q = n1 / n2;
-        if ((((n1 < 0) && (n2 > 0)) || ((n1 > 0) && (n2 < 0))) && (q * y.val != x.val))
+        if (n1 < 0 && q * n2 != n1)
         {
             q--;
         }
@@ -246,9 +248,28 @@ public class Integers extends UserObj implements ValueConstants
         return false;
     }
 
+    // THEOREM Int # {}
+    //
+    // The witness is 0 \in Int.
+    @Override
+    public final boolean isEmpty()
+    {
+        return false;
+    }
+
     @Override
     public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow)
     {
         return sb.append("Int");
     }
+
+	@Override
+	public String getNonEnumerableErrorMsg(final ExprNode exprNode) {
+		return String.format(
+				"TLC encountered the non-enumerable quantifier bound\n%1$s\n%2$s\n"
+				+ "The set Int contains infinitely many elements. As a result, TLC cannot evaluate expressions that\n"
+				+ "universally (\\A) or existentially (\\E) quantify over %1$s, because this would require checking an\n"
+				+ "infinite number of cases. Note that TLC handles set membership like T \\subseteq Int for any finite set T.",
+				Values.ppr(this.toString()), exprNode.toString());
+	}
 }

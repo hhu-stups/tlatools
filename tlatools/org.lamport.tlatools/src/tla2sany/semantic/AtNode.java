@@ -3,6 +3,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -76,15 +77,15 @@ public class AtNode extends ExprNode {
 //  private HashSet argLevelParams;
 
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (this.levelChecked >= iter) return true;
     this.levelChecked = iter;
 
     ExprOrOpArgNode[] args = this.exceptRef.getArgs();
-    args[0].levelCheck(iter) ;
+    args[0].levelCheck(iter, errors) ;
     this.level = args[0].getLevel();
     for (int i = 1; i < args.length; i++) {
-      args[i].levelCheck(iter) ;
+      args[i].levelCheck(iter, errors) ;
       if (args[i] == this.exceptComponentRef) break;
       this.level = Math.max(this.level, args[i].getLevel());
     }
@@ -165,20 +166,20 @@ public class AtNode extends ExprNode {
    * parameter is a bound on the depth of the portion of the tree that is displayed.
    */
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
-    return "\n*AtNode: " + super.toString(depth) +
+    return "\n*AtNode: " + super.toString(depth, errors) +
            Strings.indent(2, "\nExceptRef: " + exceptRef.getUid() +
                              "\nExceptComponent: " + exceptComponentRef.getUid());
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("AtNode");
     SemanticNode exceptObj = exceptRef.getArgs()[0];
     SemanticNode exceptComponents = exceptComponentRef.getArgs()[0];
-    e.appendChild(exceptObj.export(doc,context));
-    e.appendChild(exceptComponents.export(doc,context));
+    e.appendChild(exceptObj.export(doc,context, filter));
+    e.appendChild(exceptComponents.export(doc,context, filter));
     return e;
   }
 }

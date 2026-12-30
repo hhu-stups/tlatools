@@ -3,6 +3,7 @@ package tlc2.output;
 import tlc2.TLCGlobals;
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateInfo;
+import util.ToolIO;
 
 /**
  * Helper for printing states
@@ -11,6 +12,8 @@ import tlc2.tool.TLCStateInfo;
  */
 public class StatePrinter
 {
+	private static final int STATE_OVERWRITE_INTERVAL = Integer.getInteger(StatePrinter.class.getName() + ".overwrite", -1);
+
 	/**
 	 * Prints a single state out of a larger error trace, when the error is not
 	 * related to invalidation of an invariant. This would be used if, for
@@ -40,11 +43,11 @@ public class StatePrinter
      * @param currentStateInfo
      */
     public static void printInvariantViolationStateTraceState(TLCStateInfo currentStateInfo) {
-    	if (currentStateInfo.predecessorState == null) {
+    	if (currentStateInfo.state.isInitial()) {
     		// It's an initial state
 			StatePrinter.printInvariantViolationStateTraceState(currentStateInfo, null, (int) currentStateInfo.stateNumber);
     	} else {
-			StatePrinter.printInvariantViolationStateTraceState(currentStateInfo, currentStateInfo.predecessorState.state, (int) currentStateInfo.stateNumber);
+			StatePrinter.printInvariantViolationStateTraceState(currentStateInfo, currentStateInfo.state.getPredecessor(), (int) currentStateInfo.stateNumber);
     	}
     }
     
@@ -58,6 +61,30 @@ public class StatePrinter
      * @param num The index of the state in the trace, counting from one.
      */
     public static void printInvariantViolationStateTraceState(TLCStateInfo currentStateInfo, TLCState previousState, int num)
+    {
+    	printInvariantViolationStateTraceState(currentStateInfo, previousState, num, false);
+    }
+
+    /**
+     * Returns the state to diff the current state against if
+     * {@link TLCGlobals#printDiffsOnly} is set. With an ALIAS, that is the
+     * predecessor's alias, unless the ALIAS is not a record for the current state.
+     * TLC then prints the state itself, so it is diffed against the predecessor itself.
+     * @param currentStateInfo The state to print, possibly an alias.
+     * @param previousStateInfo The predecessor as printed, or null.
+     */
+    public static TLCState getPreviousState(TLCStateInfo currentStateInfo, TLCStateInfo previousStateInfo)
+    {
+    	if (previousStateInfo == null) {
+    		return null;
+    	}
+    	if (currentStateInfo.state == currentStateInfo.getOriginalState()) {
+    		return previousStateInfo.getOriginalState();
+    	}
+    	return previousStateInfo.state;
+    }
+
+    public static void printInvariantViolationStateTraceState(TLCStateInfo currentStateInfo, TLCState previousState, int num, final boolean isFinal)
     {
         final String stateString =
         		null != previousState && TLCGlobals.printDiffsOnly
@@ -79,8 +106,21 @@ public class StatePrinter
 				fingerprint
         };
 
-		MP.printState(EC.TLC_STATE_PRINT2, metadata, currentStateInfo, num);
+		final String message = MP.printState(EC.TLC_STATE_PRINT2, metadata, currentStateInfo, num);
 		OutputCollector.addStateToTrace(currentStateInfo);
+		
+		if (STATE_OVERWRITE_INTERVAL > 0) {
+			try {
+				Thread.sleep(STATE_OVERWRITE_INTERVAL);
+			} catch (InterruptedException e) {
+				e.printStackTrace();
+			}
+			if (!isFinal) {
+				// Reset as many lines as MP.printState(...) wrote to stdout.
+				int lines = (int) (message.chars().filter(x -> x == '\n').count() + 1);
+				ToolIO.out.printf("%s", "\033[F\033[K".repeat(lines));
+			}
+		}
     }
 
     /**

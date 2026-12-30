@@ -1,4 +1,5 @@
 // Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at 13:33:36 PST by lamport
 //      modified on Sat Dec 29 22:15:18 PST 2001 by yuanyu
 
@@ -166,7 +167,7 @@ public abstract class AbstractDiskGraph {
 	 * @see commented tlc2.tool.liveness.DiskGraphTest#
 	 *      testAddSameGraphN	odeTwiceCorrectSuccessors
 	 */
-	public final long addNode(GraphNode node) throws IOException {
+	public long addNode(GraphNode node) throws IOException {
 		outDegreeGraphStats.addSample(node.succSize());
 		
 		long ptr = this.nodeRAF.getFilePointer();
@@ -355,7 +356,11 @@ public abstract class AbstractDiskGraph {
 				 * @see java.util.Iterator#hasNext()
 				 */
 				public boolean hasNext() {
-					return nodePtrRAF.getFilePointer() < length;
+					try {
+						return nodePtrRAF.getFilePointer() < length;
+					} catch (IOException e) {
+						throw new RuntimeException(e);
+					}
 				}
 
 				/* (non-Javadoc)
@@ -435,7 +440,7 @@ public abstract class AbstractDiskGraph {
 	 * and call something similar to: 'dot -T svg graphviz.txt -o
 	 * "Graphviz.svg"'. It obviously needs Graphviz (http://www.graphviz.org).
 	 */
-	public abstract String toDotViz(final OrderOfSolution oos);
+	public abstract String toDotViz(final OrderOfSolution oos, final Map<Long, String> labels);
 
 	protected String toDotVizLegend(final OrderOfSolution oos) {
 		final StringBuffer sb = new StringBuffer();
@@ -488,13 +493,17 @@ public abstract class AbstractDiskGraph {
 	 *            Destination
 	 */
 	public final void writeDotViz(final OrderOfSolution oos, final File file) {
+		writeDotViz(oos, file, new HashMap<>());
+	}
+
+	public final void writeDotViz(final OrderOfSolution oos, final File file, final Map<Long, String> labels) {
 		this.createCache();
 
 		try {
 			final BufferedWriter bwr = new BufferedWriter(new FileWriter(file));
 
 			// write contents of StringBuffer to a file
-			bwr.write(toDotViz(oos));
+			bwr.write(toDotViz(oos, labels));
 
 			// flush the stream
 			bwr.flush();
@@ -536,8 +545,24 @@ public abstract class AbstractDiskGraph {
 		fis.close();
 
 		this.makeNodePtrTbl(nodePtrRAFPos);
+		this.nodeRAF.setLength(nodeRAFPos);
+		this.nodePtrRAF.setLength(nodePtrRAFPos);
 		this.nodeRAF.seek(nodeRAFPos);
 		this.nodePtrRAF.seek(nodePtrRAFPos);
+	}
+
+	/**
+	 * Flush any in-memory buffered data to the disk.
+	 *
+	 * <p>This method has essentially no visible effect, since any disk files are private to this object and flushing
+	 * writes should not affect reads from those files.  However, there are some tests that call this method to make
+	 * assertions about the data being written to disk.
+	 *
+	 * @throws IOException if an I/O error occurs
+	 */
+	public void flushWritesToDiskFiles() throws IOException {
+		this.nodeRAF.flush();
+		this.nodePtrRAF.flush();
 	}
 
 	public abstract void reset() throws IOException;
@@ -592,7 +617,7 @@ public abstract class AbstractDiskGraph {
 					record.read(this.nodeRAF);
 					Integer inArcCounter = nodes2count.get(record);
 					if (inArcCounter == null) {
-						inArcCounter = new Integer(0);
+						inArcCounter = 0;
 					}
 					nodes2count.put(record, inArcCounter + 1);
 				}

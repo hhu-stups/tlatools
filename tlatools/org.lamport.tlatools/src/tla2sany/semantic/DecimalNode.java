@@ -4,6 +4,7 @@ package tla2sany.semantic;
 
 import java.math.BigDecimal;
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -33,18 +34,20 @@ public class DecimalNode extends ExprNode {
   private long       mantissa;
   private int        exponent;
   private BigDecimal bigVal = null;
-  private String     image;
+  private String integralPart;
+  private String fractionalPart;
 
   // Bug: should remove trailing 0's from b ?
   public DecimalNode(String a, String b, TreeNode stn) {
     super(DecimalKind, stn);
-    image = a + "." + b;
+    this.integralPart = a;
+    this.fractionalPart = b;
     try {
       this.mantissa = Long.parseLong( a + b );
       this.exponent = - b.length();
      }
      catch (NumberFormatException e) {
-      this.bigVal = new BigDecimal( image );
+      this.bigVal = new BigDecimal(this.toString());
     }
    }
 
@@ -71,11 +74,11 @@ public class DecimalNode extends ExprNode {
    * without any normalization, removal of leading or trailing zero's, etc.
    */
   @Override
-  public final String toString() { return this.image; }
+  public final String toString() { return this.integralPart + "." + this.fractionalPart; }
 
   /* Level checking */
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     levelChecked = iter;
       /*********************************************************************
       * Set it just to show that levelCHeck was called.                    *
@@ -130,17 +133,17 @@ public class DecimalNode extends ExprNode {
    * of the tree that is displayed.
    */
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
-    return( "\n*DecimalNode" + super.toString(depth) + "Mantissa: "
+    return( "\n*DecimalNode" + super.toString(depth, errors) + "Mantissa: "
             + mantissa + "; exponent: " + exponent
             + "; big value: " + (bigVal != null ? bigVal.toString() : "<null>")
-            + "\n; image = " + image
+            + "\n; image = " + this.toString()
           );
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("DecimalNode");
     if (bigVal != null) {
       e.appendChild(appendText(doc,"mantissa",bigVal.unscaledValue().toString()));
@@ -150,6 +153,9 @@ public class DecimalNode extends ExprNode {
       e.appendChild(appendText(doc,"mantissa",Long.toString(mantissa)));
       e.appendChild(appendText(doc,"exponent",Integer.toString(exponent)));
     }
+
+    e.appendChild(appendText(doc, "integralPart", this.integralPart));
+    e.appendChild(appendText(doc, "fractionalPart", this.fractionalPart));
     return e;
   }
 }

@@ -31,15 +31,21 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
-import tlc2.TLC;
 import tlc2.output.EC;
 import tlc2.tool.liveness.ModelCheckerTestCase;
 
 public class Github602Test extends ModelCheckerTestCase {
 
 	public Github602Test() {
-		super("Github602", new String[] { "-config", "Github602.tla", "-simulate" });
-		TLC.setTraceNum(1);
+		super("Github602", new String[] { "-config", "Github602.tla", "-simulate", "num=1" });
+	}
+
+	@Override
+	protected boolean runWithDebugger() {
+		// By design, ExplorationWorker is less optimized than SimulationWorker and
+		// generates a larger number of states. Disable it here to avoid skewing the
+		// results reported by the test case below.
+		return false;
 	}
 
 	@Test

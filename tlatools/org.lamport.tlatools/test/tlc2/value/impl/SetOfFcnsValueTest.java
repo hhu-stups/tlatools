@@ -26,11 +26,13 @@
 package tlc2.value.impl;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -40,8 +42,9 @@ import java.util.stream.IntStream;
 
 import org.junit.Test;
 
+import tlc2.module.Naturals;
 import tlc2.util.FP64;
-import tlc2.value.impl.SetOfFcnsValue.SubsetEnumerator;
+import tlc2.value.impl.SetOfFcnsOrRcdsValue.SubsetEnumerator;
 import util.Assert.TLCRuntimeException;
 
 public class SetOfFcnsValueTest {
@@ -63,7 +66,7 @@ public class SetOfFcnsValueTest {
 
 		assertEquals(512, setOfFcnsValue.size());
 
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(512);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(512);
 		final SetEnumValue emptyset = new SetEnumValue();
 		int i = 0;
 		assertEquals(new FcnRcdValue(values, new Value[] { emptyset, emptyset, emptyset }, true),
@@ -162,7 +165,7 @@ public class SetOfFcnsValueTest {
 		FP64.Init();
 		final Set<FcnRcdValue> enumeratorValues = new HashSet<>(27);
 		
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
 		for (int i = 0; i < setOfFcnsValue.size(); i++) {
 			FcnRcdValue rcd = (FcnRcdValue) enumerator.elementAt(i);
 			assertEquals(3, rcd.domain.length);
@@ -198,7 +201,7 @@ public class SetOfFcnsValueTest {
 		FP64.Init();
 		final Set<FcnRcdValue> enumeratorValues = new HashSet<>(27);
 
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
 		for (int i = 0; i < setOfFcnsValue.size(); i++) {
 			FcnRcdValue rcd = (FcnRcdValue) enumerator.elementAt(i);
 			assertEquals(3, rcd.domain.length);
@@ -247,7 +250,7 @@ public class SetOfFcnsValueTest {
 
 		assertEquals(9, setOfFcnsValue.size());
 
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(9);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(9);
 		for (int i = 0; i < setOfFcnsValue.size(); i++) {
 			FcnRcdValue rcd = (FcnRcdValue) enumerator.elementAt(i);
 			assertEquals(2, rcd.domain.length);
@@ -276,7 +279,7 @@ public class SetOfFcnsValueTest {
 
 		assertEquals(27, setOfFcnsValue.size());
 
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(27);
 		for (int i = 0; i < setOfFcnsValue.size(); i++) {
 			FcnRcdValue rcd = (FcnRcdValue) enumerator.elementAt(i);
 			assertEquals(3, rcd.domain.length);
@@ -323,7 +326,7 @@ public class SetOfFcnsValueTest {
 
 		assertEquals(256, setOfFcnsValue.size());
 
-		final SetOfFcnsValue.SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(256);
+		final SubsetEnumerator enumerator = (SubsetEnumerator) setOfFcnsValue.elements(256);
 		for (int i = 0; i < setOfFcnsValue.size(); i++) {
 			FcnRcdValue rcd = (FcnRcdValue) enumerator.elementAt(i);
 			assertEquals(4, rcd.domain.length);
@@ -388,5 +391,78 @@ public class SetOfFcnsValueTest {
 				fail();
 			}
 		});
+	}
+
+	// [Nat -> {}] = {}, so there is no element to enumerate, whereas enumerating
+	// the domain Nat is what TLC cannot do.
+	@Test
+	public void testEmptyNonEnumerableDomain() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(Naturals.Nat(), new SetEnumValue());
+
+		assertEquals(0, fcns.elements().all().size());
+	}
+
+	// [{} -> Nat] = {<<>>}, i.e. the empty domain says which functions there are
+	// without the co-domain Nat enumerated.
+	@Test
+	public void testUnitNonEnumerableRange() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(new SetEnumValue(), Naturals.Nat());
+
+		assertEquals(Collections.singletonList(FcnRcdValue.EmptyFcn), fcns.elements().all());
+	}
+
+	// The same set written with an interval as its domain, which elements()
+	// answers with DomIVEnumerator instead of Enumerator.
+	@Test
+	public void testUnitNonEnumerableRangeInterval() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(new IntervalValue(1, 0), Naturals.Nat());
+
+		assertEquals(Collections.singletonList(FcnRcdValue.EmptyFcn), fcns.elements().all());
+	}
+
+	// A domain with an element asks for one enumeration of the co-domain per
+	// element, so Nat is an obstacle here where the empty domains above ask for
+	// none. Both enumerators have to say so rather than fail on the cast of a
+	// co-domain that is not Enumerable.
+	@Test
+	public void testNonEnumerableRange() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(new SetEnumValue(getValue("d1"), true),
+				Naturals.Nat());
+
+		try {
+			fcns.elements();
+		} catch (TLCRuntimeException e) {
+			assertEquals("Attempted to enumerate a set of the form [D -> R],"
+					+ "but the range R:\nNat\ncannot be enumerated.", e.getMessage());
+			return;
+		}
+		fail();
+	}
+
+	// The same co-domain under DomIVEnumerator instead of Enumerator.
+	@Test
+	public void testNonEnumerableRangeInterval() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(new IntervalValue(1, 2), Naturals.Nat());
+
+		try {
+			fcns.elements();
+		} catch (TLCRuntimeException e) {
+			assertEquals("Attempted to enumerate a set of the form [D -> R],"
+					+ "but the range R:\nNat\ncannot be enumerated.", e.getMessage());
+			return;
+		}
+		fail();
+	}
+
+	// [Nat -> {}] = {}, so there is nothing to pick, whereas enumerating the domain
+	// Nat to index the set of functions is what TLC cannot do.
+	@Test
+	public void testRandomSubsetEmptyNonEnumerableDomain() {
+		final SetOfFcnsValue fcns = new SetOfFcnsValue(Naturals.Nat(), new SetEnumValue());
+
+		assertEquals(0, fcns.size());
+		assertFalse(fcns.needBigInteger());
+		assertEquals(0, fcns.elements(1).all().size());
+		assertEquals(0, fcns.getRandomSubset(1).size());
 	}
 }

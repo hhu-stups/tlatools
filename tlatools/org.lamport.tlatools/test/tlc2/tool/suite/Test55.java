@@ -1,5 +1,6 @@
 /*******************************************************************************
  * Copyright (c) 2016 Microsoft Research. All rights reserved. 
+ * Copyright (c) 2026 NVIDIA Corporation. All rights reserved.
  *
  * The MIT License (MIT)
  * 
@@ -25,8 +26,29 @@
  ******************************************************************************/
 package tlc2.tool.suite;
 
+import static org.junit.Assert.assertFalse;
+
+import tlc2.output.EC;
+
 public class Test55 extends SuiteTestCase {
 	public Test55() {
 		super("3", "2", "0", "1");
+	}
+
+	@Override
+	protected void assertAdditionalCoverage() {
+		assertFalse(recorder.recorded(EC.TLC_COVERAGE_MISMATCH));
+		assertCoverage("<Init line 9, col 1 to line 9, col 4 of module test55>: 1:1\n"
+				+ "  line 9, col 9 to line 9, col 13 of module test55: 1\n"
+				+ "<Next line 10, col 1 to line 10, col 4 of module test55>: 1:2\n"
+				+ "  line 10, col 9 to line 10, col 18 of module test55: 2\n"
+				+ "<Invariant line 13, col 1 to line 13, col 9 of module test55>\n"
+				+ "  line 13, col 14 to line 14, col 20 of module test55: 2\n"
+				+ "<Action line 7, col 1 to line 7, col 41 of module test55>\n"
+				+ "  line 7, col 33 to line 7, col 33 of module test55: 1\n"
+				+ "  line 8, col 10 to line 8, col 14 of module test55a: 1\n"
+				+ "<Action line 7, col 1 to line 7, col 41 of module test55>\n"
+				+ "  line 7, col 41 to line 7, col 41 of module test55: 1\n"
+				+ "  line 8, col 21 to line 8, col 25 of module test55a: 1");
 	}
 }

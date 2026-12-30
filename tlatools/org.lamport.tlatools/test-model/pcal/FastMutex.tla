@@ -1,6 +1,6 @@
 ------------------------------ MODULE FastMutex ----------------------------- 
 
-EXTENDS Naturals
+EXTENDS Naturals, TLC
 
 CONSTANT N
 
@@ -44,11 +44,11 @@ end algorithm
 
 ***********************)
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-0bb63b56a09bbe2e9360c99d30162534
+\* BEGIN TRANSLATION (chksum(pcal) = "6934d70d" /\ chksum(tla) = "c3b2ff6d")
 CONSTANT defaultInitValue
-VARIABLES x, y, b, pc, j, failed
+VARIABLES pc, x, y, b, j, failed
 
-vars == << x, y, b, pc, j, failed >>
+vars == << pc, x, y, b, j, failed >>
 
 ProcSet == (1..N)
 
@@ -156,7 +156,11 @@ Next == (\E self \in 1..N: Proc(self))
 Spec == /\ Init /\ [][Next]_vars
         /\ \A self \in 1..N : WF_vars(Proc(self))
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-7588f44b8dba7eba3195a1299d84da82
+\* END TRANSLATION
+
+SomeoneInCS == \E i \in 1..N : pc[i] = "cs" /\ ~failed[i]
+
+Contention == \E i, k \in 1..N : i # k /\ pc[i] = "l6" /\ pc[k] = "l6"
 
 inCS(i) ==  (pc[i] = "cs") /\ (~failed[i])
 
@@ -164,4 +168,9 @@ Invariant == \A i, k \in 1..N : (i # k) => ~ (inCS(i) /\ inCS(k))
 
 
 Liveness == []<> \E i \in 1..N : inCS(i)
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["SomeoneInCS"] = 292
+       /\ p["Contention"] = 16
 =============================================================================

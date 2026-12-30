@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Mon 30 Apr 2007 at 15:30:09 PST by lamport
 //      modified on Fri Aug 10 15:10:22 PDT 2001 by yuanyu
@@ -9,7 +10,6 @@ package tlc2.value.impl;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 
 import tlc2.output.EC;
@@ -26,9 +26,8 @@ import tlc2.value.IValueOutputStream;
 import tlc2.value.ValueInputStream;
 import tlc2.value.Values;
 import util.Assert;
-import util.UniqueString;
 
-public class TupleValue extends Value implements Applicable, ITupleValue {
+public class TupleValue extends Value implements FunctionValue, ITupleValue {
   public final Value[] elems;          // the elements of this tuple.
   public static final TupleValue EmptyTuple = new TupleValue(new Value[0]);
 
@@ -306,23 +305,6 @@ public class TupleValue extends Value implements Applicable, ITupleValue {
     }
   }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      boolean canAssign = ((val instanceof TupleValue) &&
-         (this.elems.length == ((TupleValue)val).elems.length));
-      if (!canAssign) return false;
-      for (int i = 0; i < this.elems.length; i++) {
-        canAssign = canAssign && this.elems[i].assignable(((TupleValue)val).elems[i]);
-      }
-      return canAssign;
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
 	@Override
 	public final void write(IValueOutputStream vos) throws IOException {
 		final int index = vos.put(this);
@@ -413,12 +395,12 @@ public class TupleValue extends Value implements Applicable, ITupleValue {
 		return res;
 	}
 
-	public static IValue createFrom(final ValueInputStream vos, final Map<String, UniqueString> tbl) throws IOException {
+	public static IValue createFromExternal(final ValueInputStream vos) throws IOException {
 		final int index = vos.getIndex();
 		final int len = vos.readNat();
 		final Value[] elems = new Value[len];
 		for (int i = 0; i < len; i++) {
-			elems[i] = (Value) vos.read(tbl);
+			elems[i] = (Value) vos.readExternal();
 		}
 		final Value res = new TupleValue(elems);
 		vos.assign(res, index);
@@ -428,10 +410,12 @@ public class TupleValue extends Value implements Applicable, ITupleValue {
 	@Override
 	public List<TLCVariable> getTLCVariables(TLCVariable prototype, Random rnd) {
 		final List<TLCVariable> nestedVars = new ArrayList<>(this.size());
-		for (Value value : elems) {
-			final TLCVariable nested = prototype.newInstance(value.toString(), value, rnd);
-			nested.setName(value.toString());
+		final String pattern = "%0" + (int) (Math.log10(elems.length) + 1) + "d";
+		for (int i = 0; i < elems.length; i++) {
+			final Value value = elems[i];
+			final TLCVariable nested = prototype.newInstance(String.format(pattern, i + 1), value, rnd);
 			nested.setValue(value.toString());
+			nested.setType(value.getTypeString());
 			nestedVars.add(nested);
 		}
 		return nestedVars;

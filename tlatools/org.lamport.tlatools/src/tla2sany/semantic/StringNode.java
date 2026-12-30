@@ -3,6 +3,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -50,7 +51,7 @@ public class StringNode extends ExprNode implements ExploreNode {
 
   /* Level Checking */
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     levelChecked = iter;
       /*********************************************************************
       * Set it just to show that levelCHeck was called.                    *
@@ -125,15 +126,15 @@ public class StringNode extends ExprNode implements ExploreNode {
    }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
-    return "\n*StringNode: " + super.toString(depth)
+    return "\n*StringNode: " + super.toString(depth, errors)
                              + "Value: '" + PrintVersion(value.toString()) +
                              "'" + " Length: " + value.length();
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       Element e = doc.createElement("StringValue");
       Node n = doc.createTextNode(value.toString());
       e.appendChild(n);

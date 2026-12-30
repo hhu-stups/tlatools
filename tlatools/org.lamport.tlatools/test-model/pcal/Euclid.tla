@@ -42,10 +42,10 @@ GCD(x, y) == CHOOSE i \in (1..x) \cap (1..y) :
                       
 
 
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-a069024aba51f10ce87a41824584b8ee
-VARIABLES u_ini, v_ini, u, v, pc
+\* BEGIN TRANSLATION (chksum(pcal) = "28795ef" /\ chksum(tla) = "5a156737")
+VARIABLES pc, u_ini, v_ini, u, v
 
-vars == << u_ini, v_ini, u, v, pc >>
+vars == << pc, u_ini, v_ini, u, v >>
 
 Init == (* Global variables *)
         /\ u_ini \in 1 .. MaxNum
@@ -84,10 +84,19 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-969126b68f5e9c79e9cbf33f45804301
+\* END TRANSLATION
 
 
 Invariant == 
    (pc = "Done") => (v = GCD(u_ini, v_ini))
+
+Finished == pc = "Done"
+
+SwapOccurs == u < v /\ u' = v /\ v' = u
+
+PossibleCounts ==
+    LET p == TLCGet("all:named")["s:_possible"][1]
+    IN /\ p["Finished"] = 800
+       /\ p["SwapOccurs"] = 698
 
 =============================================================================

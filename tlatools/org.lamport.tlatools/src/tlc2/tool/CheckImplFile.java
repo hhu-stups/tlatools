@@ -11,7 +11,12 @@ import java.io.IOException;
 import java.io.PrintWriter;
 
 import tla2sany.drivers.SANY;
+import tla2sany.drivers.SanyExitCode;
+import tla2sany.drivers.SanySettings;
 import tla2sany.modanalyzer.SpecObj;
+import tla2sany.output.LogLevel;
+import tla2sany.output.SanyOutput;
+import tla2sany.output.SimpleSanyOutput;
 import tla2sany.semantic.ExternalModuleTable;
 import tla2sany.semantic.ModuleNode;
 import tla2sany.semantic.OpDefNode;
@@ -96,20 +101,25 @@ public class CheckImplFile extends CheckImpl
             return false;
 
         // Parse the trace file:
-        // REFACTOR: Call SANY.frontendparse
         SpecObj spec = new SpecObj(rfname, null);
+        SanyExitCode exitCode = SanyExitCode.ERROR;
         try
         {
-            SANY.frontEndInitialize(spec, ToolIO.out);
-            SANY.frontEndParse(spec, ToolIO.out);
-            SANY.frontEndSemanticAnalysis(spec, ToolIO.out, true);
+            SanyOutput out = new SimpleSanyOutput(ToolIO.out, LogLevel.INFO);
+            final SanySettings settings = SanySettings.forExternalCaller(
+                MP.getSanySuppressedCodes(), MP.getSanyMessagesAsErrorCodes());
+            exitCode = SANY.parse(spec, rfname, out, settings);
         } catch (Throwable e)
         {
             String msg = (e.getMessage()==null)?e.toString():e.getMessage();
             Assert.fail(EC.CHECK_COULD_NOT_READ_TRACE, msg);
         }
-        if (!spec.initErrors.isSuccess() || !spec.parseErrors.isSuccess() || !spec.semanticErrors.isSuccess())
+        if (!spec.parseErrors.isSuccess() || !spec.semanticErrors.isSuccess())
         {
+            Assert.fail(EC.TLC_PARSING_FAILED);
+        }
+        // Abort if SANY reported elevated errors.
+        if (exitCode != SanyExitCode.OK) {
             Assert.fail(EC.TLC_PARSING_FAILED);
         }
 
@@ -165,7 +175,7 @@ public class CheckImplFile extends CheckImpl
      *    Defaults to no coverage if not specified
      **/
     public static void main(String[] args) {
-    ToolIO.out.println("TLC CheckImpl" + TLCGlobals.versionOfTLC);
+    ToolIO.out.println("TLC CheckImpl" + TLCGlobals.Version.get());
 
     String mainFile = null;
     String configFile = null;

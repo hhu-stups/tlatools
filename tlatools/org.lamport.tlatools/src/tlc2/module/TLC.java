@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
 // Last modified on Mon 30 Apr 2007 at  9:19:45 PST by lamport
 //      modified on Tue Aug  7 10:46:55 PDT 2001 by yuanyu
 
@@ -16,11 +17,11 @@ import tlc2.tool.impl.TLARegistry;
 import tlc2.value.IBoolValue;
 import tlc2.value.ValueConstants;
 import tlc2.value.Values;
-import tlc2.value.impl.Applicable;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.IntValue;
 import tlc2.value.impl.IntervalValue;
+import tlc2.value.impl.OpValue;
 import tlc2.value.impl.RecordValue;
 import tlc2.value.impl.SetEnumValue;
 import tlc2.value.impl.SetOfFcnsValue;
@@ -166,6 +167,9 @@ public class TLC implements ValueConstants
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "@@", "function",
                     Values.ppr(f2.toString()) });
         }
+        // Another worker may sort a shared fcn1 or fcn2 while this one reads it.
+        fcn1 = fcn1.snapshot();
+        fcn2 = fcn2.snapshot();
         ValueVec dom = new ValueVec();
         ValueVec vals = new ValueVec();
         Value [] vals1 = fcn1.values;
@@ -175,10 +179,11 @@ public class TLC implements ValueConstants
         if (dom1 == null)
         {
             IntervalValue intv1 = fcn1.intv;
-            for (int i = intv1.low; i <= intv1.high; i++)
+            final int sz = intv1.size();
+            for (int i = 0; i < sz; i++)
             {
-                dom.addElement(IntValue.gen(i));
-                vals.addElement(vals1[i-intv1.low]);
+                dom.addElement(IntValue.gen(intv1.low + i));
+                vals.addElement(vals1[i]);
             }
         } else
         {
@@ -194,9 +199,10 @@ public class TLC implements ValueConstants
         if (dom2 == null)
         {
             IntervalValue intv2 = fcn2.intv;
-            for (int i = intv2.low; i <= intv2.high; i++)
+            final int sz = intv2.size();
+            for (int i = 0; i < sz; i++)
             {
-            	Value val = IntValue.gen(i);
+                Value val = IntValue.gen(intv2.low + i);
                 boolean found = false;
                 for (int j = 0; j < len1; j++)
                 {
@@ -209,7 +215,7 @@ public class TLC implements ValueConstants
                 if (!found)
                 {
                     dom.addElement(val);
-                    vals.addElement(vals2[i - intv2.low]);
+                    vals.addElement(vals2[i]);
                 }
             }
         } else
@@ -252,12 +258,12 @@ public class TLC implements ValueConstants
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "first", "SortSeq", "natural number",
                     Values.ppr(s.toString()) });
         }
-        if (!(cmp instanceof Applicable))
+        if (!(cmp instanceof OpValue))
         {
-            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "SortSeq", "function",
+            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "SortSeq", "operator",
                     Values.ppr(cmp.toString()) });
         }
-        Applicable fcmp = (Applicable) cmp;
+        OpValue fcmp = (OpValue) cmp;
         Value [] elems = seq.elems;
         int len = elems.length;
         if (len == 0)
@@ -283,9 +289,9 @@ public class TLC implements ValueConstants
         return new TupleValue(newElems);
     }
 
-    private static boolean compare(Applicable fcmp, Value [] args)
+    private static boolean compare(OpValue fcmp, Value[] args)
     {
-        Value  res = fcmp.apply(args, EvalControl.Clear);
+        Value  res = fcmp.eval(args, EvalControl.Clear);
         if (res instanceof IBoolValue)
         {
             return ((BoolValue) res).val;

@@ -6,6 +6,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -14,6 +15,8 @@ import tla2sany.explorer.ExploreNode;
 import tla2sany.explorer.ExplorerVisitor;
 import tla2sany.st.TreeNode;
 import tla2sany.xml.SymbolContext;
+import tlc2.util.statistics.CountDistinct;
+import tlc2.value.IValue;
 import util.UniqueString;
 
 /**
@@ -73,11 +76,13 @@ public class OpDeclNode extends OpDefOrDeclNode {
 
   public final int getArity() { return this.arity; }
 
-  public final boolean match(OpApplNode oa, ModuleNode mn) {
+  public final boolean match(OpApplNode oa, ModuleNode mn, Errors errors) {
     ExprOrOpArgNode[] args = oa.getArgs();
 
     if (args == null || arity != args.length) {
-      errors.addError(oa.getTreeNode().getLocation(),
+      // One of many duplicate arity checks.
+      errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+		      oa.getTreeNode().getLocation(),
 		      "Operator used with the wrong number of arguments.");
       return false;
     }
@@ -89,7 +94,7 @@ public class OpDeclNode extends OpDefOrDeclNode {
 //  private HashSet levelParams;
 
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * Level information set by constructor.                                *
     ***********************************************************************/
@@ -160,9 +165,9 @@ public class OpDeclNode extends OpDefOrDeclNode {
 	}
 
   @Override
-  public final String toString (int depth) {
+  public final String toString (int depth, Errors errors) {
     if (depth <= 0) return "";
-    return "\n*OpDeclNode: " + this.getName() + "  " + super.toString(depth)
+    return "\n*OpDeclNode: " + this.getName() + "  " + super.toString(depth, errors)
            + "\n  originallyDefinedInModule: " +
                             (originallyDefinedInModule != null
                              ? originallyDefinedInModule.getName().toString()
@@ -174,11 +179,29 @@ public class OpDeclNode extends OpDefOrDeclNode {
     return "OpDeclNodeRef";
   }
 
-  protected Element getSymbolElement(Document doc, SymbolContext context) {
+  protected Element getSymbolElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("OpDeclNode");
     e.appendChild(appendText(doc,"uniquename",getName().toString()));
     e.appendChild(appendText(doc,"arity",Integer.toString(getArity())));
     e.appendChild(appendText(doc,"kind", Integer.toString(getKind())));
     return e;
+  }
+  
+  // ------------------ //
+  
+  private CountDistinct cd;
+  
+  public OpDeclNode count(final IValue v) {
+	  cd.add(v);
+	  return this;
+  }
+  
+  public OpDeclNode setCountDistinct(final CountDistinct cd) {
+	  this.cd = cd;
+	  return this;
+  }
+  
+  public CountDistinct getCountDistinct() {
+	  return this.cd;
   }
 }

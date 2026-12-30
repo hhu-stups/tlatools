@@ -5,9 +5,11 @@
 
 package tlc2.tool.impl;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -22,6 +24,7 @@ import tla2sany.parser.TLAplusParserTokenManager;
 import tla2sany.parser.Token;
 import tla2sany.parser.TokenMgrError;
 import tlc2.output.EC;
+import tlc2.output.MP;
 import tlc2.tool.ConfigFileException;
 import tlc2.util.Vect;
 import tlc2.value.IValue;
@@ -70,6 +73,10 @@ public class ModelConfig implements ValueConstants, Serializable {
     private static final String Props = "PROPERTIES";
     private static final String Alias = "ALIAS";
     private static final String PostCondition = "POSTCONDITION";
+    private static final String PostConditions = PostCondition + 'S';
+    private static final String Periodic = "_PERIODIC";
+    private static final String RLReward = "_RL_REWARD";
+    private static final String Possible = "_POSSIBLE";
     public static final String CheckDeadlock = "CHECK_DEADLOCK";
 
     private static final long serialVersionUID = 1L;
@@ -79,7 +86,7 @@ public class ModelConfig implements ValueConstants, Serializable {
      */
     public final static String[] ALL_KEYWORDS = { Constant, Constants, Constraint, Constraints, ActionConstraint,
             ActionConstraints, Invariant, Invariants, Init, Next, View, Symmetry, Spec, Prop, Props, Alias,
-            PostCondition, CheckDeadlock };
+            PostCondition, PostConditions, Periodic, RLReward, Possible, CheckDeadlock };
 
     private Hashtable configTbl;
     private Hashtable<String, String> overrides;
@@ -133,7 +140,13 @@ public class ModelConfig implements ValueConstants, Serializable {
         this.configTbl.put(Prop, temp);
         this.configTbl.put(Props, temp);
         this.configTbl.put(Alias, "");
-        this.configTbl.put(PostCondition, "");
+        temp = new Vect<>();
+        this.configTbl.put(PostCondition, temp);
+        this.configTbl.put(PostConditions, temp);
+        this.configTbl.put(Periodic, "");
+        this.configTbl.put(RLReward, "");
+        temp = new Vect<>();
+        this.configTbl.put(Possible, temp);
         this.configTbl.put(CheckDeadlock, "undef");
         
         this.modConstants = new Hashtable<>();
@@ -153,20 +166,31 @@ public class ModelConfig implements ValueConstants, Serializable {
         Vect actionConstraints = (Vect) this.configTbl.get(ActionConstraint);
         Vect invariants = (Vect) this.configTbl.get(Invariant);
         Vect props = (Vect) this.configTbl.get(Prop);
+        Vect postConditions = (Vect) this.configTbl.get(PostCondition);
+        Vect possible = (Vect) this.configTbl.get(Possible);
         try
         {
             // SZ 23.02.2009: separated file resolution from stream retrieval
             InputStream fis = FileUtil.newFIS(resolver.resolve(this.configFileName, false));
             if (fis == null)
             {
-                throw new ConfigFileException(EC.CFG_ERROR_READING_FILE, new String[] { this.configFileName,
+                MP.printError(EC.CFG_ERROR_READING_FILE, new String[] { this.configFileName,
                         "File not found." });
+                System.exit(EC.ExitStatus.errorConstantToExitStatus(EC.CFG_ERROR_READING_FILE));
+                return; // unreachable: System.exit above terminates the JVM
             }
             if (this.configFileName.endsWith(TLAConstants.Files.TLA_EXTENSION)) {
 				fis = MonolithSpecExtractor.config(fis,
 						// strip ".tla" from this.configFileName.
 						this.configFileName.replace(TLAConstants.Files.TLA_EXTENSION, ""));
             }
+            // The lexer requires a \* comment to end with a newline, which a
+            // configuration may lack, e.g. because MonolithSpecExtractor strips
+            // it from embedded configurations. TLC used to take any lexical
+            // error for the end of the file, which hid this for a trailing
+            // comment, but also silently dropped all directives after other
+            // lexical errors, see https://github.com/tlaplus/tlaplus/issues/1455
+            fis = new SequenceInputStream(fis, new ByteArrayInputStream(new byte[] { '\n' }));
             SimpleCharStream scs = new SimpleCharStream(fis, 1, 1);
             TLAplusParserTokenManager tmgr = new TLAplusParserTokenManager(scs, 2);
 
@@ -255,19 +279,42 @@ public class ModelConfig implements ValueConstants, Serializable {
                         throw new ConfigFileException(EC.CFG_TWICE_KEYWORD, new String[] { String.valueOf(loc), Alias });
                     }
                     tt = getNextToken(tmgr);
-                } else if (tval.equals(PostCondition))
+                } else if (tval.equals(PostCondition) || tval.equals(PostConditions))
+                {
+                    while ((tt = getNextToken(tmgr)).kind != TLAplusParserConstants.EOF)
+                    {
+                        if (this.configTbl.get(tt.image) != null)
+                            break;
+                        postConditions.addElement(tt.image);
+                    }
+                } else if (tval.equals(Periodic))
                 {
                     tt = getNextToken(tmgr);
                     if (tt.kind == TLAplusParserConstants.EOF)
                     {
                         throw new ConfigFileException(EC.CFG_MISSING_ID, new String[] { String.valueOf(loc),
-                                PostCondition });
+                        		Periodic });
                     }
-                    String old = (String) this.configTbl.put(PostCondition, tt.image);
+                    String old = (String) this.configTbl.put(Periodic, tt.image);
                     if (old.length() != 0)
                     {
                         throw new ConfigFileException(EC.CFG_TWICE_KEYWORD, new String[] { String.valueOf(loc),
-                                PostCondition });
+                        		Periodic });
+                    }
+                    tt = getNextToken(tmgr);
+                } else if (tval.equals(RLReward))
+                {
+                    tt = getNextToken(tmgr);
+                    if (tt.kind == TLAplusParserConstants.EOF)
+                    {
+                        throw new ConfigFileException(EC.CFG_MISSING_ID, new String[] { String.valueOf(loc),
+                        		RLReward });
+                    }
+                    String old = (String) this.configTbl.put(RLReward, tt.image);
+                    if (old.length() != 0)
+                    {
+                        throw new ConfigFileException(EC.CFG_TWICE_KEYWORD, new String[] { String.valueOf(loc),
+                        		RLReward });
                     }
                     tt = getNextToken(tmgr);
                 } else if (tval.equals(Constant) || tval.equals(Constants))
@@ -435,6 +482,14 @@ public class ModelConfig implements ValueConstants, Serializable {
                             break;
                         actionConstraints.addElement(tt.image);
                     }
+                } else if (tval.equals(Possible))
+                {
+                    while ((tt = getNextToken(tmgr)).kind != TLAplusParserConstants.EOF)
+                    {
+                        if (this.configTbl.get(tt.image) != null)
+                            break;
+                        possible.addElement(tt.image);
+                    }
                 } else if (tval.equals(CheckDeadlock)) {
                     tt = getNextToken(tmgr);
                     if (tt.kind == TLAplusParserConstants.EOF)
@@ -464,8 +519,9 @@ public class ModelConfig implements ValueConstants, Serializable {
             this.rawConstants = rawConstants.stream().map(buf -> buf.toString()).collect(Collectors.toList());
         } catch (IOException e)
         {
-            throw new ConfigFileException(EC.CFG_ERROR_READING_FILE,
-                    new String[] { this.configFileName, e.getMessage() }, e);
+            MP.printError(EC.CFG_ERROR_READING_FILE,
+                    new String[] { this.configFileName, e.getMessage() });
+            System.exit(EC.ExitStatus.errorConstantToExitStatus(EC.CFG_ERROR_READING_FILE));
         }
     }
 
@@ -481,7 +537,13 @@ public class ModelConfig implements ValueConstants, Serializable {
         } else if (tt.kind == TLAplusParserConstants.STRING_LITERAL)
         {
             String tval = tt.image;
-            return new StringValue(tval.substring(1, tval.length() - 1));
+            final String contents = tval.substring(1, tval.length() - 1);
+            if (contents.indexOf('\\') >= 0)
+            {
+                throw new ConfigFileException(EC.CFG_LEXICAL_ERROR, new String[] {
+                        "escape sequences are not supported in strings at line " + tt.beginLine });
+            }
+            return new StringValue(contents);
         } else if (tt.image.equals("TRUE"))
         {
             return BoolValue.ValTrue;
@@ -522,6 +584,9 @@ public class ModelConfig implements ValueConstants, Serializable {
      * Retrieves the next token from the token manager
      * @param tmgr
      * @return
+     * @throws ConfigFileException if the input is not a valid token. This must
+     *         not be mapped to EOF, which would silently drop all directives
+     *         that follow the malformed input.
      */
     private static Token getNextToken(TLAplusParserTokenManager tmgr)
     {
@@ -530,9 +595,7 @@ public class ModelConfig implements ValueConstants, Serializable {
             return tmgr.getNextToken();
         } catch (TokenMgrError e)
         {
-            Token tt = new Token();
-            tt.kind = TLAplusParserConstants.EOF;
-            return tt;
+            throw new ConfigFileException(EC.CFG_LEXICAL_ERROR, new String[] { e.getMessage() });
         }
     }
     private static Token getNextToken(TLAplusParserTokenManager tmgr, StringBuffer buf)
@@ -544,9 +607,7 @@ public class ModelConfig implements ValueConstants, Serializable {
 			return nextToken;
         } catch (TokenMgrError e)
         {
-            Token tt = new Token();
-            tt.kind = TLAplusParserConstants.EOF;
-            return tt;
+            throw new ConfigFileException(EC.CFG_LEXICAL_ERROR, new String[] { e.getMessage() });
         }
     }
 
@@ -689,12 +750,17 @@ public class ModelConfig implements ValueConstants, Serializable {
 
     public synchronized final String getSymmetry()
     {
-        return (String) this.configTbl.get(Symmetry);
+        return Boolean.getBoolean("tlc2.tool.impl.ModelConfig.nosymmetry") ? "" : (String) this.configTbl.get(Symmetry);
     }
 
     public synchronized final Vect getInvariants()
     {
         return (Vect) this.configTbl.get(Invariant);
+    }
+
+    public synchronized final Vect getPossible()
+    {
+        return (Vect) this.configTbl.get(Possible);
     }
 
     public synchronized final String getSpec()
@@ -712,10 +778,19 @@ public class ModelConfig implements ValueConstants, Serializable {
         return (String) this.configTbl.get(Alias);
     }
 
-    public synchronized final String getPostCondition()
+    public synchronized final Vect getPostConditions()
     {
-        return (String) this.configTbl.get(PostCondition);
+        return (Vect) this.configTbl.get(PostCondition);
     }
+
+    public synchronized final String getPeriodic()
+    {
+        return (String) this.configTbl.get(Periodic);
+    }
+
+	public synchronized final String getRLReward() {
+        return (String) this.configTbl.get(RLReward);
+	}
 
     public synchronized final boolean getCheckDeadlock()
     {
@@ -731,6 +806,7 @@ public class ModelConfig implements ValueConstants, Serializable {
      * @param args
      * @deprecated
      */
+    @Deprecated
     public static void main(String[] args)
     {
         try

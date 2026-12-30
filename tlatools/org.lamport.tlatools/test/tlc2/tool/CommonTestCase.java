@@ -1,5 +1,6 @@
 /*******************************************************************************
  * Copyright (c) 2016 Microsoft Research. All rights reserved. 
+ * Copyright (c) 2023, 2024, Oracle and/or its affiliates.
  *
  * The MIT License (MIT)
  * 
@@ -33,6 +34,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -52,9 +54,9 @@ import util.IsolatedTestCaseRunner;
 @RunWith(IsolatedTestCaseRunner.class)
 public abstract class CommonTestCase {
 
-	protected static final String BASE_DIR = System.getProperty("basedir", "");
+	public static final String BASE_DIR = System.getProperty("basedir", System.getProperty("user.dir", "."));
 	protected static final String TEST_MODEL = "test-model" + File.separator;
-	public static final String BASE_PATH = System.getProperty("basepath", BASE_DIR + TEST_MODEL);
+	public static final String BASE_PATH = System.getProperty("basepath", BASE_DIR + File.separator + TEST_MODEL);
 
 	protected final TestMPRecorder recorder;
 
@@ -68,6 +70,19 @@ public abstract class CommonTestCase {
 
 	protected boolean isExtendedTLCState() {
 		return TLCState.Empty instanceof TLCStateMutExt;
+	}
+	
+	protected void assertState(final List<Object> actual, final int ordinal, final String expectedState, final String expectedAction) {
+		assertTrue(actual.size() >= ordinal);
+		final Object[] objs = (Object[]) actual.get(ordinal - 1);
+
+		assertEquals(ordinal, objs[1]);
+
+		final TLCStateInfo stateInfo = (TLCStateInfo) objs[0];
+		assertEquals(expectedState, stateInfo.toString().trim()); // trimmed to remove any newlines or whitespace
+
+		final String info = (String) stateInfo.info;
+		assertEquals(expectedAction, info);
 	}
 
 	/**
@@ -194,6 +209,14 @@ public abstract class CommonTestCase {
 	 * @param ptrsSize
 	 */
 	protected void assertNodeAndPtrSizes(final long nodesSize, final long ptrsSize) {
+		// Make sure the liveness checker has flushed all its data to disk to ensure that
+		// the nodes_0 and ptrs_0 files really include everything written so far.
+		try {
+			TLCGlobals.mainChecker.liveCheck.flushWritesToDiskFiles();
+		} catch (IOException e) {
+			throw new RuntimeException(e);
+		}
+
 		final String metadir = TLCGlobals.mainChecker.metadir;
 		assertNotNull(metadir);
 		

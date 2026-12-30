@@ -5,6 +5,9 @@
 
 package tlc2.value.impl;
 
+import tla2sany.semantic.ExprNode;
+import util.Assert;
+
 public abstract class UserObj {
 
   /* Returns negative, 0, positive for less than, equal, greater than. */
@@ -14,6 +17,12 @@ public abstract class UserObj {
   public abstract boolean member(Value val);
 
   public abstract boolean isFinite();
+
+  /* True iff this object has no member.  */
+  public boolean isEmpty() {
+    Assert.fail("Shouldn't call isEmpty() on value " + this.toString());
+    return false;   // make compiler happy
+  }
   
   /* The String representation.    */
   public abstract StringBuffer toString(StringBuffer sb, int offset, boolean swallow);
@@ -23,5 +32,8 @@ public abstract class UserObj {
     sb = this.toString(sb, 0, true);
     return sb.toString();
   }
-  
+
+  public String getNonEnumerableErrorMsg(final ExprNode exprNode) {
+	return null;
+  } 
 }

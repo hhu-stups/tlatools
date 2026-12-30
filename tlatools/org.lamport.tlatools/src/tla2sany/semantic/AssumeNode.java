@@ -4,6 +4,7 @@ package tla2sany.semantic;
 
 import java.util.HashSet;
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -83,17 +84,18 @@ public AssumeNode(TreeNode stn, ExprNode expr, ModuleNode mn,
   /* Level checking */
   int levelChecked = 0 ;
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (levelChecked >= iter) {return true ;} ;
     levelChecked = iter;
-    boolean res = this.assumeExpr.levelCheck(iter);
-    if (this.def != null) {res = this.def.levelCheck(iter) && res;};
+    boolean res = this.assumeExpr.levelCheck(iter, errors);
+    if (this.def != null) {res = this.def.levelCheck(iter, errors) && res;};
 
     // Verify that the assumption is constant level
     if (this.assumeExpr.getLevel() != ConstantLevel) {
-      errors.addError(getTreeNode().getLocation(),
-                      "Level error: assumptions must be level 0 (Constant), " +
-                      "\nbut this one has level " + this.getLevel() + "." );
+      errors.addMessage(ErrorCode.ASSUMPTION_IS_NOT_CONSTANT,
+                      getTreeNode().getLocation(),
+                      "Level error: assumptions must be level 0 (Constant), \nbut this one has level %s.",
+                      this.getLevel());
     }
     /***********************************************************************
     * The following added on 1 Mar 2009.  See                              *
@@ -153,20 +155,20 @@ public AssumeNode(TreeNode stn, ExprNode expr, ModuleNode mn,
    * of the tree that is displayed.
    */
   @Override
-  public final String toString (int depth) {
+  public final String toString (int depth, Errors errors) {
     if (depth <= 0) return "";
     String res =
        Strings.indent(
          2,
-         "\n*AssumeNode " + super.toString( depth ) +
+         "\n*AssumeNode " + super.toString( depth, errors ) +
 //                        "   local: " + localness +
          ((assumeExpr != null)  ?
-             Strings.indent(2,assumeExpr.toString(depth-1)) : "" ));
+             Strings.indent(2,assumeExpr.toString(depth-1, errors)) : "" ));
    if (def != null) {
       res = res + Strings.indent(
                       4,
                       "\n def: " +
-                      Strings.indent(2, this.def.toString(depth-1)));
+                      Strings.indent(2, this.def.toString(depth-1, errors)));
      } ;
     return res ;
   }
@@ -199,12 +201,12 @@ public AssumeNode(TreeNode stn, ExprNode expr, ModuleNode mn,
 
   /* MR: This is the same as SymbolNode.exportDefinition. Exports the actual theorem content, not only a reference.
    */
-  public Element exportDefinition(Document doc, SymbolContext context) {
+  public Element exportDefinition(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     if (!context.isTop_level_entry())
       throw new IllegalArgumentException("Exporting theorem ref "+getNodeRef()+" twice!");
     context.resetTop_level_entry();
     try {
-      Element e = getLevelElement(doc, context);
+      Element e = getLevelElement(doc, context, filter);
       // level
       try {
         Element l = appendText(doc,"level",Integer.toString(getLevel()));
@@ -241,26 +243,26 @@ public AssumeNode(TreeNode stn, ExprNode expr, ModuleNode mn,
 //  }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("AssumeNode");
     if (def != null) {
       //if there is a definition, export it too
       Node d = doc.createElement("definition");
-      d.appendChild(def.export(doc, context));
+      d.appendChild(def.export(doc, context, filter));
       e.appendChild(d);
       assert( def.getBody() == this.assumeExpr ); //make sure theorem and definition body agree before export
     }
     Node n = doc.createElement("body");
-    n.appendChild(getAssume().export(doc,context));
+    n.appendChild(getAssume().export(doc,context, filter));
     e.appendChild(n);
     return e;
   }
 
   /* overrides LevelNode.export and exports a UID reference instad of the full version*/
   @Override
-  public Element export(Document doc, SymbolContext context) {
+  public Element export(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     // first add symbol to context
-    context.put(this, doc);
+    context.put(this, doc, filter);
     Element e = doc.createElement(getNodeRef());
     e.appendChild(appendText(doc,"UID",Integer.toString(myUID)));
     return e;

@@ -45,6 +45,7 @@ import tlc2.output.EC.ExitStatus;
 import tlc2.output.MP;
 import tlc2.tool.CommonTestCase;
 import tlc2.tool.ModelChecker;
+import tlc2.util.IStateWriter;
 import util.FileUtil;
 import util.FilenameToStream;
 import util.SimpleFilenameToStream;
@@ -134,6 +135,9 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 			// is placed in TEST_MODEL
 			final List<String> args = new ArrayList<String>(6);
 			
+			args.add("-metadir");
+			args.add(getMetaDir());
+			
 			// *Don't* check for deadlocks. All tests are interested in liveness
 			// checks which are shielded away by deadlock checking. TLC finds a
 			// deadlock (if it exists) before it finds most liveness violations.
@@ -152,7 +156,7 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 				// Make sure the generated spec ends up in a designated location.
 				args.add("-generateSpecTE");
 				args.add("-teSpecOutDir");
-				args.add(TTraceModelCheckerTestCase.getPath(getClass()));
+				args.add(getTESpecOutDir());
 			}
 			
 			if (noRandomFPandSeed()) {
@@ -168,8 +172,15 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 				args.add("1");
 			}
 			
+			// Some tests require a large number of threads to successfully
+			// test their desired property. They request this by overriding
+			// the getNumberOfThreads() method. This can lead to over-
+			// subscribing system cores when running tests in parallel, but
+			// is usually okay because the tests run for only a second or so.
+			// If a test runs for a longer period of time using many threads
+			// then it should be run sequentially instead of in parallel.
 			args.add("-workers");
-			args.add(Integer.toString(getNumberOfThreads()));
+			args.add(Integer.toString(this.getNumberOfThreads()));
 			
 			// Never create checkpoints. They distort performance tests and are
 			// of no use anyway.
@@ -183,11 +194,23 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 				args.add("${metadir}" + FileUtil.separator + getClass().getCanonicalName() + ".dot");
 			}
 
+			
+			if (doDumpTrace()) {
+				args.add("-dumpTrace");
+				args.add("json");
+				args.add(TLCGlobals.metaRoot + FileUtil.separator + getClass().getCanonicalName() + ".json");
+			}
+
 			args.addAll(Arrays.asList(extraArguments));
 			
 			args.add(spec);
 			tlc.handleParameters(args.toArray(new String[args.size()]));
-			
+
+			// Allow tests to replace or wrap the state writer set in tlc2.TLC. by
+			// overriding the getStateWriter method.
+			// This is a no-op by default.
+			tlc.setStateWriter(getStateWriter(tlc.getStateWriter()));
+		
 			// Run the ModelChecker
 			final int errorCode = tlc.process();
 			actualExitStatus = EC.ExitStatus.errorConstantToExitStatus(errorCode);
@@ -196,7 +219,15 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 			fail(e.getMessage());
 		}
 	}
+	
+	protected IStateWriter getStateWriter(final IStateWriter sw) {
+		return sw;
+	}
 
+	protected String getMetaDir() {
+		return TLCGlobals.metaRoot + FileUtil.separator + getClass().getCanonicalName();
+	}
+	
 	protected boolean noRandomFPandSeed() {
 		return true;
 	}
@@ -216,6 +247,10 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 	protected boolean noGenerateSpec() {
 		return false;
 	}	
+	
+	protected String getTESpecOutDir() {
+		return TTraceModelCheckerTestCase.getPath(getClass());
+	}
 
 	protected void beforeTearDown() {
 		// No-op
@@ -244,6 +279,10 @@ public abstract class ModelCheckerTestCase extends CommonTestCase {
 	}
 	
 	protected boolean doDump() {
+		return true;
+	}
+
+	protected boolean doDumpTrace() {
 		return true;
 	}
 

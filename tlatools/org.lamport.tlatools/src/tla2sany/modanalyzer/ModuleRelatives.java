@@ -8,7 +8,7 @@ import tla2sany.utilities.Vector;
  * This class contains fields representing the names of modules that are all related by EXTENDing or INSTANCEing
  * or inner definition to a ParseUnit (i.e. top level module in its own file)
  */
-class ModuleRelatives {
+public class ModuleRelatives {
 
   ParseUnit     parseUnit;                              // The ParseUnit that THIS ModuleRelatives object is associated with
 
@@ -19,18 +19,24 @@ class ModuleRelatives {
   ModulePointer outerModule                     = null; // TreeNode of the immediate outer (parent) module; 
                                                         //   null currentModule is the outermost in parseUnit
 
-  Vector        directInnerModules              = new Vector(); 
-                                                        // Vector of ModulePointers for immediate inner modules 
+  /**
+   * Vector of ModulePointers for immediate inner modules
+   */
+  final Vector<ModulePointer> directInnerModules = new Vector<>();
 
-  Vector        directlyExtendedModuleNames     = new Vector(); 
-                                                        // Vector of String names for modules mentioned in EXTENDS decls by 
-                                                        //   currentModule, whether or not they are resolved within the 
-                                                        //   current ParseUnit
+  /**
+   * Vector of String names for modules mentioned in EXTENDS decls by
+   * currentModule, whether or not they are resolved within the
+   * current ParseUnit
+   */
+  final Vector<String> directlyExtendedModuleNames = new Vector<>();
 
-  Vector        directlyInstantiatedModuleNames = new Vector(); 
-                                                        // Vector of String names for modules directly instantiated 
-                                                        //   by currentModule, whether or not they are resolved within the
-                                                        //   current ParseUnit
+  /**
+   * Vector of String names for modules directly instantiated
+   * by currentModule, whether or not they are resolved within the
+   * current ParseUnit
+   */
+  final Vector<String> directlyInstantiatedModuleNames = new Vector<>();
 
   ModuleContext context = new ModuleContext();          // The context that maps module String names known in this module 
                                                         //   (whether or not they are referenced in it) to ModulePointers
@@ -51,21 +57,24 @@ class ModuleRelatives {
 
     ret += "\ndirectInnerModules: ";
     for (int i = 0; i < directInnerModules.size(); i++) {
-      ret += ((ModulePointer)(directInnerModules.elementAt(i))).getName() + " ";
+      ret += directInnerModules.elementAt(i).getName() + " ";
     }
 
     ret += "\ndirectlyExtendedModuleNames: ";
     for (int i = 0; i < directlyExtendedModuleNames.size(); i++) {
-      ret += (String)(directlyExtendedModuleNames.elementAt(i)) + " ";
+      ret += directlyExtendedModuleNames.elementAt(i) + " ";
     }
 
     ret += "\ndirectlyInstantiatedModuleNames: ";
     for (int i = 0; i < directlyInstantiatedModuleNames.size(); i++) {
-      ret += (String)(directlyInstantiatedModuleNames.elementAt(i)) + " ";
+      ret += directlyInstantiatedModuleNames.elementAt(i) + " ";
     }
 
     ret += "\n" + context.toString();
     return ret;
   }
 
+	public void addExtendee(final String module) {
+		directlyExtendedModuleNames.addElement(module);
+	}
 } // end class

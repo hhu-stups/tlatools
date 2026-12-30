@@ -42,11 +42,15 @@ public abstract class RandomSubset_TTrace extends TTraceModelCheckerTestCase {
 
 	private final int x;
 	private final int y;
+	private final String p;
+	private final String q;
 
-	public RandomSubset_TTrace(Class<?> clazz, final int x, final int y) {		
+	public RandomSubset_TTrace(Class<?> clazz, final int x, final int y, final String p, final String q) {		
 		super(clazz, ExitStatus.VIOLATION_SAFETY);
 		this.x = x;
 		this.y = y;
+		this.p = p;
+		this.q = q;
 	}
 
 	@Test
@@ -60,9 +64,14 @@ public abstract class RandomSubset_TTrace extends TTraceModelCheckerTestCase {
 
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));
 		final List<String> expectedTrace = new ArrayList<String>();
-		expectedTrace.add("/\\ x = " + x + "\n" + "/\\ y = " + y + "\n" + "/\\ z = TRUE");
-		expectedTrace.add("/\\ x = " + x + "\n" + "/\\ y = " + y + "\n" + "/\\ z = FALSE");
+		expectedTrace.add(state("TRUE"));
+		expectedTrace.add(state("FALSE"));
 		assertTraceWith(recorder.getRecords(EC.TLC_STATE_PRINT2), expectedTrace);
+	}
+
+	private String state(final String z) {
+		return "/\\ p = " + p + "\n" + "/\\ q = " + q + "\n" + "/\\ x = " + x + "\n" + "/\\ y = " + y + "\n"
+				+ "/\\ z = " + z;
 	}
 
 }

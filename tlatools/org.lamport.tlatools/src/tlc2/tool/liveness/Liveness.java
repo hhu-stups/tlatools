@@ -5,10 +5,18 @@
 
 package tlc2.tool.liveness;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 import tla2sany.semantic.ASTConstants;
 import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.FormalParamNode;
+import tla2sany.semantic.LabelNode;
 import tla2sany.semantic.LetInNode;
 import tla2sany.semantic.LevelConstants;
 import tla2sany.semantic.OpApplNode;
@@ -32,9 +40,11 @@ import tlc2.util.Vect;
 import tlc2.value.IBoolValue;
 import tlc2.value.IFcnLambdaValue;
 import tlc2.value.IValue;
-import tlc2.value.impl.EvaluatingValue;
-import tlc2.value.impl.MethodValue;
+import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.FcnLambdaValue;
+import tlc2.value.impl.Value;
 import util.Assert;
+import util.Assert.TLCRuntimeException;
 import util.ToolIO;
 
 public class Liveness implements ToolGlobals, ASTConstants {
@@ -104,15 +114,8 @@ public class Liveness implements ToolGlobals, ASTConstants {
 		 * incurred at startup (during the construction of the liveness tableau).
 		 * Additionally, it only checks the level for MethodValues and EvaluatingValues.
 		 */
-		if (level == LevelConstants.ConstantLevel && expr instanceof OpApplNode) {
-			final Object realDef = tool.lookup(((OpApplNode) expr).getOperator(), Context.Empty, false);
-			if (realDef instanceof MethodValue || realDef instanceof EvaluatingValue) {
-				// The current level is determined by the maximum level of the arguments in the
-				// operator's application.
-				for (SymbolNode p : expr.getAllParams()) {
-					level = Math.max(level, p.getLevel());
-				}
-			}
+		if (level == LevelConstants.ConstantLevel) {
+			level = tool.getLevelBound(expr, con, tool.getId());
 		}
 
 		if (level == LevelConstants.ConstantLevel) {
@@ -147,7 +150,7 @@ public class Liveness implements ToolGlobals, ASTConstants {
 			LetInNode expr1 = (LetInNode) expr;
 			return astToLive(tool, expr1.getBody(), con);
 		}
-		case SubstInKind: {
+		case SubstInKind: { // lbl: ugfweiyg
 			SubstInNode expr1 = (SubstInNode) expr;
 			Subst[] subs = expr1.getSubsts();
 			int slen = subs.length;
@@ -157,6 +160,15 @@ public class Liveness implements ToolGlobals, ASTConstants {
 				con1 = con1.cons(sub.getOp(), tool.getVal(sub.getExpr(), con, false));
 			}
 			return astToLive(tool, expr1.getBody(), con1);
+		}
+		case LabelKind: {
+			// Labels in liveness properties cause bogus TLC error #647
+			// https://github.com/tlaplus/tlaplus/issues/647
+            final LabelNode lbl = (LabelNode) expr;
+            if (!(lbl.getBody() instanceof ExprNode)) {
+				Assert.fail(EC.TLC_LIVE_CANNOT_HANDLE_FORMULA, expr.toString());
+			}
+			return astToLive(tool, (ExprNode) lbl.getBody(), con);
 		}
 		default: {
 			int level = Specs.getLevel(expr, con);
@@ -183,12 +195,73 @@ public class Liveness implements ToolGlobals, ASTConstants {
 			if (val instanceof OpDefNode) {
 				OpDefNode opDef = (OpDefNode) val;
 				opcode = BuiltInOPs.getOpCode(opDef.getName());
-				if (opcode == 0) {
+				// Decide whether to expand this user-defined operator
+				// (translate its body in place of the call).
+				//
+				// Non-RECURSIVE operators are always expanded so the
+				// liveness translator sees the operator's structure.
+				//
+				// RECURSIVE operators are dispatched by opDef's level:
+				//
+				//   1. level == TemporalLevel: expand (issue #1389).
+				//      The liveness tableau is a LiveExprNode tree
+				//      (LNEven / LNAll / LNAction / ...).  Tool.eval
+				//      evaluates an expression against state(s) and
+				//      returns an IValue (the operator's value -- a
+				//      boolean, integer, set, ...); it rejects temporal
+				//      operators outright and cannot translate a call
+				//      such as Reach(3) into the corresponding
+				//      LiveExprNode subtree.  The body MUST therefore
+				//      be expanded here so the temporal structure is
+				//      visible to the tableau.  Example:
+				//
+				//        RECURSIVE Reach(_)
+				//        Reach(n) == IF n = 0 THEN <>(x = TRUE)
+				//                              ELSE Reach(n - 1)
+				//        PROPERTY Reach(3)
+				//
+				//   2. level <= ActionLevel: do NOT expand.  Tool.eval
+				//      evaluates the call against concrete states at
+				//      state-exploration time, which already handles the
+				//      recursion.  Example:
+				//
+				//        RECURSIVE Fact(_)
+				//        Fact(n) == IF n = 0 THEN 1 ELSE n * Fact(n - 1)
+				//
+				//      (Reached only when such an operator appears
+				//      directly inside a temporal property.)
+				//
+				// Whether the expansion in case 1 terminates is a
+				// separate concern from this decision: it depends on the
+				// body's IF guard evaluating to a constant during tableau
+				// construction.  See the OPCODE_ite handling below.  If a
+				// guard depends on a state variable the JVM eventually
+				// raises a StackOverflowError that TLC.process translates
+				// into EC.SYSTEM_STACK_OVERFLOW.  Other branch-selection
+				// constructs (CASE, /\, \/, =>) are not handled here;
+				// users should write recursive operators with IF (the
+				// most natural form for recursion in TLA+, and every
+				// other branch-selection construct is reducible to it).
+				boolean expand = opcode == 0;
+				boolean recursive = false;
+				if (expand && opDef.getInRecursive()) {
+					recursive = true;
+					// Use ITool#getLevelBound (same helper as line 115);
+					// only expand when the level exceeds ActionLevel.
+					expand = tool.getLevelBound(expr, con, tool.getId()) > LevelConstants.ActionLevel;
+				}
+				if (expand) {
 					try {
 						FormalParamNode[] formals = opDef.getParams();
 						Context con1 = con;
 						for (int i = 0; i < alen; i++) {
-							IValue argVal = tool.eval(args[i], con, TLCState.Empty);
+							// Use getVal (not eval) to bind operator arguments
+							// lazily, mirroring SubstInKind handling (lbl: ugfweiyg).
+							// eval would eagerly evaluate: ExprNode args against
+							// TLCState.Empty (fails for state variables), and
+							// OpArgNode args into OpLambdaValue (which downstream
+							// code cannot match as OpDefNode at line 188).
+							Object argVal = tool.getVal(args[i], con, false);
 							con1 = con1.cons(formals[i], argVal);
 						}
 						LiveExprNode res = astToLive(tool, opDef.getBody(), con1);
@@ -197,7 +270,25 @@ public class Liveness implements ToolGlobals, ASTConstants {
 							return res;
 						}
 						return astToLive(tool, expr, con, level);
-					} catch (Exception e) { /* SKIP */
+					} catch (Exception e) {
+						// Non-RECURSIVE operators keep the historic
+						// "swallow and fall through to the level-based
+						// handling" semantics; Tool.eval evaluates the
+						// call against concrete states at state-
+						// exploration time.
+						//
+						// RECURSIVE operators at TemporalLevel have no
+						// such fallback: Tool.eval returns an IValue and
+						// rejects temporal operators, so the tableau's
+						// LiveExprNode subtree must come from expansion
+						// alone. Re-throw rather than fall through.
+						// Re-throw also prevents an enclosing OPCODE_ite
+						// from catching the failure and retrying via the
+						// disjunctive expansion, which would re-enter the
+						// recursion.
+						if (recursive) {
+							throw e;
+						}
 					}
 				}
 			} else if (val instanceof IBoolValue) {
@@ -225,6 +316,10 @@ public class Liveness implements ToolGlobals, ASTConstants {
 					LiveExprNode kid = astToLive(tool, body, con1);
 					res.addDisj(kid);
 				}
+				if (res.getCount() == 0) {
+					// This is a contradiction because the context (Enum) was the empty set.
+					return LNBool.FALSE;
+				}
 				int level = res.getLevel();
 				if (level > LevelConstants.ActionLevel) {
 					return res;
@@ -251,6 +346,10 @@ public class Liveness implements ToolGlobals, ASTConstants {
 				while ((con1 = Enum.nextElement()) != null) {
 					LiveExprNode kid = astToLive(tool, body, con1);
 					res.addConj(kid);
+				}
+				if (res.getCount() == 0) {
+					// This is a tautology because the context (Enum) was the empty set.
+					return LNBool.TRUE;
 				}
 				int level = res.getLevel();
 				if (level > LevelConstants.ActionLevel) {
@@ -304,13 +403,37 @@ public class Liveness implements ToolGlobals, ASTConstants {
 				if (fval instanceof IFcnLambdaValue) {
 					IFcnLambdaValue fcn = (IFcnLambdaValue) fval;
 					if (!fcn.hasRcd()) {
-						// this could be a bug, since con1 is created but not
-						// used
-						// SZ Jul 13, 2009: removed to kill the warning
-						// SZ Feb 20, 2009: variable never read locally
-						// Context con1 =
-						tool.getFcnContext(fcn, args, con, TLCState.Empty, TLCState.Empty, EvalControl.Clear);
-						return astToLive(tool, (ExprNode) fcn.getBody(), con);
+						IValue argVal = tool.eval(args[1], con, TLCState.Empty, TLCState.Empty, EvalControl.Clear);
+						boolean fallThrough = false;
+						if (fcn instanceof FcnLambdaValue) {
+							FcnLambdaValue flv = (FcnLambdaValue) fcn;
+							if (argVal instanceof Value) {
+								FcnLambdaValue.ExceptMatch match = flv.matchExcepts((Value) argVal);
+								if (!match.isEmpty()) {
+									Value res;
+									if (match.replacement != null) {
+										res = match.applyTo(null);
+									} else {
+										Context con1 = tool.getFcnContext(fcn, args, argVal, con);
+										Value base = (Value) tool.eval(fcn.getBody(), con1, TLCState.Empty);
+										res = match.applyTo(base);
+									}
+									if (res instanceof BoolValue) {
+										return ((BoolValue) res).val ? LNBool.TRUE : LNBool.FALSE;
+									}
+									fallThrough = true;
+								}
+							}
+						}
+						if (!fallThrough) {
+							// this could be a bug, since con1 is created but not
+							// used
+							// SZ Jul 13, 2009: removed to kill the warning
+							// SZ Feb 20, 2009: variable never read locally
+							// Context con1 =
+							tool.getFcnContext(fcn, args, argVal, con);
+							return astToLive(tool, (ExprNode) fcn.getBody(), con);
+						}
 					}
 				}
 			} catch (Exception e) { /* SKIP */
@@ -322,8 +445,51 @@ public class Liveness implements ToolGlobals, ASTConstants {
 			}
 			return astToLive(tool, expr, con, level);
 		}
+		// Note: OPCODE_case is  NOT handled here.  TLA+ gives CASE an
+		// "unspecified-choice" semantics when more than one guard is true
+		// (Lamport, Specifying Systems §16.1.4).  For example:
+		//
+		//     CASE 1 \in Int -> []P [] 1 \in Int -> []~P
+		//
+		// is a syntactically legal expression whose value is unspecified
+		// by the language -- a conforming implementation may pick
+		// []P or []~P.  TLC's runtime evaluator (Tool.java, OPCODE_case)
+		// resolves this first-match, but that is a tool-specific
+		// choice, not a property of the spec. Presumably, Liveness
+		// deliberately rejects CASE in temporal properties to force users
+		// to rewrite using IF/THEN/ELSE, which has unambiguous semantics
+		// across all conforming TLA+ implementations.
 		case OPCODE_ite: // IfThenElse
 		{
+			// If the guard evaluates to a constant boolean, translate
+			// only the chosen branch.  Required for expanding RECURSIVE
+			// operators at TemporalLevel whose recursion terminates via
+			// such a guard (issue #1389):
+			//
+			//   RECURSIVE ap(_)
+			//   ap(u) == IF u THEN [][TRUE]_x ELSE ap(~u)
+			//   Prop  == ap(TRUE)
+			//
+			// Without this, the ELSE branch would also be translated and
+			// the recursion would not terminate.  When the guard depends
+			// on state, fall through to the disjunctive expansion below.
+			// The astToLive call on the chosen branch is OUTSIDE the try
+			// block so a failure from translating it is not swallowed and
+			// retried via the disjunctive expansion (which would re-enter
+			// the recursion).
+			ExprNode chosen = null;
+			try {
+				final IValue guard = tool.eval((ExprNode) args[0], con, TLCState.Empty);
+				if (guard instanceof IBoolValue) {
+					chosen = (ExprNode) (((IBoolValue) guard).getVal() ? args[1] : args[2]);
+				}
+			} catch (Exception e) {
+				// Guard does not evaluate to a constant; fall through to
+				// the disjunctive expansion.
+			}
+			if (chosen != null) {
+				return astToLive(tool, chosen, con);
+			}
 			LiveExprNode guard = astToLive(tool, (ExprNode) args[0], con);
 			LiveExprNode e1 = astToLive(tool, (ExprNode) args[1], con);
 			LiveExprNode e2 = astToLive(tool, (ExprNode) args[2], con);
@@ -523,6 +689,10 @@ public class Liveness implements ToolGlobals, ASTConstants {
 	 * <i>liveness properties</i> to be checked.
 	 */
 	public static OrderOfSolution[] processLiveness(final ITool tool) {
+		return processLiveness(tool, false);
+	}
+
+	public static OrderOfSolution[] processLiveness(final ITool tool, final boolean silent) {
 		LiveExprNode lexpr = parseLiveness(tool);
 
 		// Contrary to the Manna & Pnueli book - which discusses LTL and LTL with only
@@ -546,7 +716,12 @@ public class Liveness implements ToolGlobals, ASTConstants {
 		// Converting the formula to DNF pushes negation inside (see
 		// LiveExprNode#pushNeg). This is important later when the promises are
 		// extracted (see LiveExprNode#extractPromises).
-		lexpr = lexpr.simplify().toDNF();
+		// pushNeg(false) normalizes nested negations first: toDNF does not recurse
+		// under temporal operators and can otherwise leave terms such as ~[]P in the tableau,
+		// which requires positive form. See Manna & Pnueli, Temporal Verification of
+		// Reactive Systems: Safety, Sec. 5.5 "Particle Tableaux", p. 452, for the
+		// rewriting rules that produce a congruent positive-form formula.
+		lexpr = lexpr.pushNeg(false).simplify().toDNF();
 		if ((lexpr instanceof LNBool) && !((LNBool) lexpr).b) {
 			// This branch is only reachable for a handful of properties, such as
 			// `<>[]TRUE => TRUE` -- simplify/toDNF move the LNBool to the top.
@@ -624,8 +799,8 @@ public class Liveness implements ToolGlobals, ASTConstants {
 			for (int j = 0; j < tfbin.size() && found == -1; j++) {
 				final LiveExprNode tf0 = tfbin.exprAt(j);
 				if ((tf == null && tf0 == null) || (tf != null && tf0 != null && tf.equals(tf0))) {
-					// We get here if we fFound two (syntactically) equivalent temporal formulae
-					// (null and null are syntactically equivalent). An simple example is:
+					// We get here if we found two (syntactically) equivalent temporal formulae
+					// (null and null are syntactically equivalent). A simple example is:
 					//
 					//  Spec== x = 0 /\ [][UNCHANGED x]_x /\ SF_x(UNCHANGED x)
 					//  Prop== <>TRUE  \* Alternatively, a state-level expression.
@@ -646,7 +821,7 @@ public class Liveness implements ToolGlobals, ASTConstants {
 					//  Fairness== \A self \in SetOfProcs: SF_vars(...)
 					//  Prop== \A self \in SetOfProcs: P ~> Q
 					//
-					// In those specs, this optimizations substantially reduces the blowup caused by
+					// In those specs, this optimization substantially reduces the blowup caused by
 					// the universal quantifier.
 					//
 					//TODO: Investigate how substantial reduction, if a more sophisticated (beyond syntax)
@@ -720,14 +895,15 @@ public class Liveness implements ToolGlobals, ASTConstants {
 				// LEN#extractPromises returns all <>(someStateOrConstantLevelFormula), which
 				// are added as promises to the OOS.
 				TBGraph tbg = new TBGraph(tf1);
-				
-// Uncomment to write the tableau in dot format to disk.				
-//				try {
-//					Files.write(Paths.get("./TBGraph.dot"), tbg.toDotViz().getBytes());
-//				} catch (IOException e) {
-//					// TODO Auto-generated catch block
-//					e.printStackTrace();
-//				}
+				if (System.getProperty(Liveness.class.getName() + ".tableauExportPath") != null) {
+					try {
+						Files.write(Paths.get(
+								System.getProperty(Liveness.class.getName() + ".tableauExportPath", "./TBGraph.dot")),
+								tbg.toDotViz().getBytes());
+					} catch (IOException e) {
+						e.printStackTrace();
+					}
+				}
 				oss[i] = new OrderOfSolution(tbg, tf1.extractPromises());
 			}
 
@@ -761,12 +937,25 @@ public class Liveness implements ToolGlobals, ASTConstants {
 			for (int j = 0; j < actionBin.size(); j++) {
 				oss[i].getCheckAction()[j] = (LiveExprNode) actionBin.elementAt(j);
 			}
+						
+			// A debugging aid that prints stats about each OrderOfSolution.
+			if (Boolean.getBoolean(Liveness.class.getName() + ".debug")) {
+				final LNEven[] promises = oss[i].getPromises();
+				final LiveExprNode[] checkAction = oss[i].getCheckAction();
+				final LiveExprNode[] checkState = oss[i].getCheckState();
+
+				MP.printMessage(EC.TLC_LIVE_IMPLIED_DEBUG, String.valueOf(pems != null ? pems.length : 0),
+						String.valueOf(promises != null ? promises.length : 0),
+						String.valueOf(checkAction != null ? checkAction.length : 0),
+						String.valueOf(checkState != null ? checkState.length : 0),
+						String.valueOf(oss[i].hasTableau() ? oss[i].getTableau().size() : 0));
+			}
 		}
 		// Could null TBPar tfbin and Vect<Vect<OSExprPem>> pembin here.
 
-		MP.printMessage(EC.TLC_LIVE_IMPLIED, String.valueOf(oss.length));
-		// SZ Jul 28, 2009: What for?
-		// ToolIO.out.flush();
+		if (!silent) {
+			MP.printMessage(EC.TLC_LIVE_IMPLIED, String.valueOf(oss.length));
+		}
 
 		return oss;
 	}
@@ -843,7 +1032,7 @@ public class Liveness implements ToolGlobals, ASTConstants {
 		if (ln.containAction()) {
 			Assert.fail(EC.TLC_LIVE_WRONG_FORMULA_FORMAT);
 		}
-		// If we get here (because of a temporal formula), at tableau is
+		// If we get here (because of a temporal formula), a tableau is
 		// consequently going to be created. This part corresponds to the
 		// ideas in the MP book.
 		pem.tfs.addElement(ln);
@@ -891,4 +1080,67 @@ public class Liveness implements ToolGlobals, ASTConstants {
 		}
 	}
 
+	public static void printStutteringCounterExampleWarning(ITool tool) {
+		final String specName = tool.getModelConfig().getSpec();
+		if (!specName.isEmpty() && tool.getTemporals().length == 0) {
+			final Object spec = tool.getSpecProcessor().getDefns().get(specName);
+			MP.printWarning(EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY,
+					new String[] { specName, ((OpDefNode) spec).getLocation().toString() });
+		} else if (specName.isEmpty()) {
+			MP.printWarning(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY, new String[] { "" });
+		}
+	}
+
+	/**
+	 * Evaluates each original liveness property from the spec against the
+	 * concrete counterexample lasso and returns the names of violated
+	 * properties.
+	 * <p>
+	 * This uses a direct recursive evaluator ({@link LiveExprNode#evalOnLasso})
+	 * rather than the existing tableau/SCC machinery ({@link LiveCheck1#checkTrace})
+	 * because the latter operates on the combined, negated, DNF-transformed formula
+	 * produced by {@link #processLiveness} and therefore cannot attribute violations
+	 * to individual properties.
+	 */
+	public static Set<String> findViolatedProperties(final ITool tool, final List<TLCState> states, final int cyclePos) {
+		assert !states.isEmpty() : "Counter-example trace must contain at least one state";
+		assert cyclePos >= 0 && cyclePos < states.size()
+				: "cyclePos=" + cyclePos + " out of bounds for states.size()=" + states.size();
+		final Action[] checks = tool.getImpliedTemporals();
+		final Set<String> violated = new LinkedHashSet<>(); // deterministic order
+		for (int i = 0; i < checks.length; i++) {
+			try {
+				// TODO: Avoid reconstructing LiveExprNode during post-processing. Instead,
+				// create and store the LiveExprNode during parseLiveness, and reuse it here.
+				final LiveExprNode prop = astToLive(tool, (ExprNode) checks[i].pred, checks[i].con);
+				if (!prop.evalOnLasso(tool, states, cyclePos, 0)) {
+					violated.add(checks[i].getNameOfDefault());
+				}
+			// The following two catch blocks are defensive. Since the counterexample is
+			// already valid, a failure in post-hoc attribution should degrade to an unnamed
+			// violation rather than crash TLC.
+			} catch (TLCRuntimeException e) {
+				// The astToLive call uses the same Action[].pred and Action[].con that
+				// parseLiveness already converted successfully at startup, so it should not
+				// fail here. The eval calls inside evalOnLasso operate on reconstructed
+				// counterexample states that TLC already evaluated during state-space
+				// exploration. No known case currently triggers this catch. It is defensive:
+				// since the counterexample is already valid, a failure in post-hoc attribution
+				// should degrade to an unnamed violation rather than crash TLC.
+				MP.printTLCRuntimeException((TLCRuntimeException) e);
+			} catch (RuntimeException e) {
+				MP.printError(EC.GENERAL, e);
+			}
+		}
+		assert violated.size() > 0 : "Failed to determine property";
+		return violated;
+	}
+
+	/**
+	 * Overload for counterexamples that end with a stuttering cycle
+	 * (i.e., the cycle consists of the final state repeating forever).
+	 */
+	public static Set<String> findViolatedProperties(final ITool tool, final List<TLCState> states) {
+		return findViolatedProperties(tool, states, states.size() - 1);
+	}
 }

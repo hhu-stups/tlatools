@@ -30,10 +30,14 @@
 
 package tla2sany.semantic;
 
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.Objects;
+import java.util.function.BiPredicate;
+import java.util.stream.Collectors;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -41,6 +45,7 @@ import org.w3c.dom.Element;
 import tla2sany.explorer.ExploreNode;
 import tla2sany.explorer.ExplorerVisitor;
 import tla2sany.parser.SyntaxTreeNode;
+import tla2sany.semantic.BuiltInOperators.BuiltInOperator;
 import tla2sany.st.Location;
 import tla2sany.st.TreeNode;
 import tla2sany.utilities.Strings;
@@ -388,7 +393,7 @@ public class OpDefNode extends OpDefOrDeclNode
     * the body that are not within the scope of an inner label or LET      *
     * definition.                                                          *
     ***********************************************************************/
-    private Hashtable labels = null ;
+    private Hashtable<UniqueString, LabelNode> labels = null ;
 
     private OpDefNode source = null ;
     
@@ -411,27 +416,36 @@ public class OpDefNode extends OpDefOrDeclNode
     }
   }
 
-  /* Invoked in configuration.Configuration for built-in ops */
-  public OpDefNode(UniqueString us, int k, int ar, FormalParamNode[] parms,
-                   boolean localness, ExprNode exp, ModuleNode oModNode,
-                   SymbolTable symbolTable, TreeNode stn) {
-    super(us, k, (parms == null ? -1 : parms.length), oModNode, symbolTable, stn);
-    params = parms;
+  /**
+   * Initializes a new instance of the OpDefNode class. Invoked in
+   * Context.initialize to define built-in operators.
+   * 
+   * @param op Details about the built-in operator.
+   */
+  public OpDefNode(BuiltInOperator op) {
+    super(op.Name, ASTConstants.BuiltInKind, op.Arity, null, null, new SyntaxTreeNode(op.Name));
 
     // Create phony FormalParamNodes for built-in operators
     if ( arity >= 0 ) {
+      params = new FormalParamNode[arity];
       for (int i = 0; i < params.length; i++ ) {
         params[i] = new FormalParamNode(UniqueString.uniqueStringOf("Formal_" + i),
-                                        0, null, symbolTable, oModNode);
+                                        0, null, null, null);
       }
     }
     if (st != null) {
-      st.addSymbol(us, this);
+      st.addSymbol(op.Name, this);
     }
     isDefined = true ;
       /*********************************************************************
       * All built-in operators are obviously defined.                      *
       *********************************************************************/
+
+    // Not all built-in ops have their levels defined; see
+    // https://github.com/tlaplus/tlaplus/issues/1008
+    if (op.ArgMaxLevels != null && op.ArgWeights != null) {
+      this.setBuiltInLevel(op);
+    }
   }
 
   /* Invoked by ordinary operator definition. */
@@ -723,12 +737,6 @@ public class OpDefNode extends OpDefOrDeclNode
    //              params[i].getArity() == ((OpArgNode)arg).getArity());
   }
 
-  /* This method shortens the match() method right after it */
-  private boolean errReport(Location loc, String s) {
-    errors.addError(loc, s);
-    return false;
-  }
-
   /**
    * This method is called at the end of OpApplNode constructors to
    * make sure the OpApplNode is correct by "matching" the argument
@@ -744,7 +752,7 @@ public class OpDefNode extends OpDefOrDeclNode
    * to oan (i.e args[]) match the argument pattern required by THIS
    * OpDefNode in terms of arity, etc.
    */
-  public final boolean match(OpApplNode oanParent, ModuleNode mn) throws AbortException {
+  public final boolean match(OpApplNode oanParent, ModuleNode mn, Errors errors) throws AbortException {
     ExprOrOpArgNode[] args       = oanParent.getArgs();  // arg expr's that THIS operator is being applied to
     boolean           result     = true;                 // Remains true unless an error is detected
     boolean           tempResult = true;
@@ -756,7 +764,12 @@ public class OpDefNode extends OpDefOrDeclNode
     // If THIS OpDefNode defines a module instance, then something is clearly wrong
     //   since a module instance node should not be under an OpApplNode
     if (this.getKind() == ModuleInstanceKind) {
-      errors.addError(loc, "Module instance identifier where operator should be.");
+      // Would have already been caught by "incomplete name" error.
+      errors.addMessage(
+        ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+        loc,
+        "Module instance identifier where operator should be."
+      );
       result = false;
     }
     else if ( arity == -1 ) {
@@ -764,29 +777,45 @@ public class OpDefNode extends OpDefOrDeclNode
       if ( args != null ) { // args vector may have length zero, but should not be null
         for ( int i = 0; i < args.length; i++ ) {
           if (args[i] instanceof OpArgNode) {
-            errors.addError(loc, "Illegal expression used as argument " + (i+1) +
-                            " to operator '" + this.getName() + "'.");
+            // Another duplicate arity check.
+            errors.addMessage(
+              ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+              loc,
+              "Illegal expression used as argument %s to operator '%s'.",
+              (i+1),
+              this.getName()
+            );
             result = false;
           }
         }
       }
       else  {// null arg vector; supposedly cannot happen
-        errors.addAbort(loc, "Internal error: null args vector for operator '" +
-                        this.getName() + "' that should take variable number of args.",true);
+        throw errors.addMessage(ErrorCode.INTERNAL_ERROR,
+                        loc,
+                        "Internal error: null args vector for operator '%s' that should take "
+                            + "variable number of args.",
+                        this.getName());
       }
     }
     else {
       // It is an operator with a fixed number of params (possibly zero)
       if (args == null | params == null) { // args vector should never be null
-        errors.addAbort(loc, "Internal error: Null args or params vector for operator '" +
-                        this.getName() + "'.", true);
+        throw errors.addMessage(ErrorCode.INTERNAL_ERROR,
+                        loc,
+                        "Internal error: Null args or params vector for operator '%s'.",
+                        this.getName());
       }
       else { // Normal case: params != null & args != null
         // if the number of args does not match the number of params
         if (params.length != args.length) {
-          errors.addError(loc, "Wrong number of arguments (" + args.length +
-                          ") given to operator '" + this.getName() + "', \nwhich requires " +
-                          params.length + " arguments.");
+          // Another duplicate arity check.
+          errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+                          loc,
+                          "Wrong number of arguments (%s) given to operator '%s', \n"
+                              + "which requires %s arguments.",
+                          args.length,
+                          this.getName(),
+                          params.length);
           result = false;
         }
         else {
@@ -798,9 +827,12 @@ public class OpDefNode extends OpDefOrDeclNode
             // since no built-in operators take operators as arguments
             for ( int i = 0; i < params.length; i++ ) {
               if (args[i] instanceof OpArgNode) {
-                errors.addError(loc, "Non-expression used as argument number " + (i + 1)
-                                + " to BuiltIn operator '"
-                                + this.getName() + "'.");
+                // Another duplicate arity check.
+                errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+                                loc,
+                                "Non-expression used as argument number %s to BuiltIn operator '%s'.",
+                                (i + 1),
+                                this.getName());
                 result = false;
               }
             }
@@ -811,31 +843,39 @@ public class OpDefNode extends OpDefOrDeclNode
               // if i'th FormalParamNode shows arity == 0, then an expression is expected as argument
               if (params[i].getArity() == 0) {
                 if (args[i] instanceof OpArgNode) {
-                  // No ops can be passed in this parm position
-                  errors.addError(loc, "Operator used in argument number " + (i+1)
-                                  + " has incorrect number of arguments.");
+                  // Another duplicate arity check.
+                  errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
+                                  loc,
+                                  "Operator used in argument number %s has incorrect number of arguments.",
+                                  (i+1));
                   result = false;
                 }
               }
               else if (params[i].getArity() > 0) {
                 // OpArgNode of correct arity must be passed in this arg position
                 if (! matchingOpArgOperand(args[i],i)) {
-                  errors.addError(loc, "Argument number " + (i+1) + " to operator '"
-                                  + this.getName() + "' \nshould be a " + params[i].getArity()
-                                  + "-parameter operator.");
+                  errors.addMessage(ErrorCode.HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
+                                  loc,
+                                  "Argument number %s to operator '%s' \n"
+                                      + "should be a %s-parameter operator.",
+                                  (i+1),
+                                  this.getName(),
+                                  params[i].getArity());
                   result = false;
                 }
               } else { // if params[i].getArity() < 0
-                errors.addError(loc,
-                                "Internal error: Operator '" + this.getName() +
-                                "' indicates that it requires \na negative number of arguments.");
+                errors.addMessage(ErrorCode.INTERNAL_ERROR,
+                                loc,
+                                "Internal error: Operator '%s' indicates that it requires \n"
+                                    + "a negative number of arguments.",
+                                this.getName());
               }
             } // end for
           }
           else {
-            errors.addAbort(Location.nullLoc,
+            throw errors.addMessage(ErrorCode.INTERNAL_ERROR, Location.nullLoc,
                             "Internal error: operator neither BuiltIn nor UserDefined" +
-                            " \nin call to OpDefNode.match()", true);
+                            " \nin call to OpDefNode.match()");
           }
         }
       } // end "normal case"
@@ -851,7 +891,7 @@ public class OpDefNode extends OpDefOrDeclNode
   * There doesn't seem to be any easy way to write these methods only      *
   * once.                                                                  *
   *************************************************************************/
-  public void setLabels(Hashtable ht) {labels = ht; }
+  public void setLabels(Hashtable<UniqueString, LabelNode> ht) {labels = ht; }
     /***********************************************************************
     * Sets the set of labels.                                              *
     ***********************************************************************/
@@ -862,7 +902,7 @@ public class OpDefNode extends OpDefOrDeclNode
     * then that LabelNode is returned; otherwise null is returned.         *
     ***********************************************************************/
     if (labels == null) {return null;} ;
-    return (LabelNode) labels.get(us) ;
+    return labels.get(us) ;
    }
 
   public boolean addLabel(LabelNode odn) {
@@ -871,8 +911,8 @@ public class OpDefNode extends OpDefOrDeclNode
     * as odn, then odn is added to the set and true is return; else the    *
     * set is unchanged and false is returned.                              *
     ***********************************************************************/
-    if (labels == null) {labels = new Hashtable(); } ;
-    if (labels.containsKey(odn)) {return false ;} ;
+    if (labels == null) {labels = new Hashtable<>(); } ;
+    if (labels.containsKey(odn.getName())) {return false ;} ;
     labels.put(odn.getName(), odn) ;
     return true;
    }
@@ -883,16 +923,16 @@ public class OpDefNode extends OpDefOrDeclNode
     * `labels'.                                                            *
     ***********************************************************************/
     if (labels == null) {return new LabelNode[0];} ;
-    Vector v = new Vector() ;
-    Enumeration e = labels.elements() ;
+    Vector<LabelNode> v = new Vector<>() ;
+    Enumeration<LabelNode> e = labels.elements() ;
     while (e.hasMoreElements()) { v.addElement(e.nextElement()); } ;
     LabelNode[] retVal = new LabelNode[v.size()] ;
     for (int i = 0 ; i < v.size() ; i++)
-      {retVal[i] = (LabelNode) v.elementAt(i); } ;
+      {retVal[i] = v.elementAt(i); } ;
     return retVal ;
    }
 
-  public Hashtable  getLabelsHT() {
+  public Hashtable<UniqueString, LabelNode> getLabelsHT() {
     /***********************************************************************
     * Return the labels field.  Used to "clone" an OpDefNode for module    *
     * instantiation.                                                       *
@@ -953,18 +993,22 @@ public class OpDefNode extends OpDefOrDeclNode
     * of opArg.                                                            *
     ***********************************************************************/
 
-  /* Set the level information for this builtin operator. */
-  public final void setBuiltinLevel(BuiltInLevel.Data d) {
-    if (d.arity == -1) {
-      if (d.argMaxLevels.length > 0) {
+  /**
+   * Set the level information for the given built-in operator.
+   * 
+   * @param op Details about the built-in operator.
+   */
+  private final void setBuiltInLevel(BuiltInOperator op) {
+    if (arity == -1) {
+      if (op.ArgMaxLevels.length > 0) {
         /*******************************************************************
         * This test added on 3 Aug 2007 because the newly-introduced       *
         * $Witness builtin operator has arity -1 but no arguments.         *
         *******************************************************************/
         this.maxLevels = new int[1];
-        this.maxLevels[0] = d.argMaxLevels[0];
+        this.maxLevels[0] = op.ArgMaxLevels[0];
         this.weights = new int[1];
-        this.weights[0] = d.argWeights[0];
+        this.weights[0] = op.ArgWeights[0];
 
        }
       else {
@@ -973,21 +1017,21 @@ public class OpDefNode extends OpDefOrDeclNode
        }
     }
     else {
-      this.maxLevels = d.argMaxLevels;
-      this.weights = d.argWeights;
+      this.maxLevels = op.ArgMaxLevels;
+      this.weights = op.ArgWeights;
     };
 
     /***********************************************************************
     * Set Leibniz fields.                                                  *
     ***********************************************************************/
     this.isLeibniz = true;
-    this.isLeibnizArg = new boolean[d.argWeights.length] ;
-    for (int i = 0 ; i < d.argWeights.length ; i++) {
-      this.isLeibnizArg[i] = (d.argWeights[i] > 0) ;
+    this.isLeibnizArg = new boolean[op.ArgWeights.length] ;
+    for (int i = 0 ; i < op.ArgWeights.length ; i++) {
+      this.isLeibnizArg[i] = (op.ArgWeights[i] > 0) ;
       this.isLeibniz = this.isLeibniz && isLeibnizArg[i] ;
      } ;
 
-    this.level              = d.opLevel;
+    this.level              = op.OpLevel;
     this.levelChecked       = 99 ;
       /*********************************************************************
       * Never need to level-check a built-in operator.                     *
@@ -1001,7 +1045,7 @@ public class OpDefNode extends OpDefOrDeclNode
   }
 
   @Override
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
     if (   (this.levelChecked >= itr)
         || (    (! inRecursiveSection)
              && (this.levelChecked > 0))) return this.levelCorrect;
@@ -1019,12 +1063,12 @@ public class OpDefNode extends OpDefOrDeclNode
       *********************************************************************/
       LevelNode[] subs = new LevelNode[1] ;
       subs[0] = stepNode ;
-      this.levelCorrect = this.stepNode.levelCheck(itr);
-      return this.levelCheckSubnodes(itr, subs) ;
+      this.levelCorrect = this.stepNode.levelCheck(itr, errors);
+      return this.levelCheckSubnodes(itr, subs, errors) ;
      }
 
     // Level check the body:
-      this.levelCorrect = this.body.levelCheck(itr);
+      this.levelCorrect = this.body.levelCheck(itr, errors);
     /***********************************************************************
     * Modified for recursive checking so the level never decreases with    *
     * repeated computation.                                                *
@@ -1073,7 +1117,7 @@ public class OpDefNode extends OpDefOrDeclNode
     }
 
     this.opLevelCond = new boolean[this.params.length][this.params.length][];
-    HashSet alpSet = this.body.getArgLevelParams();
+    final HashSet<ArgLevelParam> alpSet = this.body.getArgLevelParams();
     for (int i = 0; i < this.params.length; i++) {
       for (int j = 0; j < this.params.length; j++) {
         this.opLevelCond[i][j] = new boolean[this.params[i].getArity()];
@@ -1108,12 +1152,12 @@ public class OpDefNode extends OpDefOrDeclNode
        } ;
     }
 
-    this.levelConstraints = (SetOfLevelConstraints)lcSet.clone();
+    this.levelConstraints = new SetOfLevelConstraints(lcSet);
     for (int i = 0; i < this.params.length; i++) {
       this.levelConstraints.remove(this.params[i]);
     }
 
-    this.argLevelConstraints = (SetOfArgLevelConstraints)alcSet.clone();
+    this.argLevelConstraints = new SetOfArgLevelConstraints(alcSet);
     for (int i = 0; i < this.params.length; i++) {
       int alen = this.params[i].getArity();
       for (int j = 0; j < alen; j++) {
@@ -1122,7 +1166,7 @@ public class OpDefNode extends OpDefOrDeclNode
     }
 
 //    this.argLevelParams = new HashSet();
-    Iterator iter = alpSet.iterator();
+    final Iterator<ArgLevelParam> iter = alpSet.iterator();
     while (iter.hasNext()) {
       ArgLevelParam alp = (ArgLevelParam)iter.next();
       if (!alp.op.occur(this.params) ||
@@ -1194,6 +1238,34 @@ public class OpDefNode extends OpDefOrDeclNode
       return false;
     }
     return this.opLevelCond[i][j][k];
+  }
+
+  /**
+   * Returns an array giving the maximum levels of the parameters to this
+   * operator, or null if no such information is available. The array is a
+   * copy of the internal data to ensure external modification is ignored.
+   * 
+   * @return The maximum arg levels.
+   */
+  public final int[] getArgMaxLevels() {
+    return
+      this.maxLevels == null
+      ? null
+      : Arrays.copyOf(this.maxLevels, this.maxLevels.length);
+  }
+  
+  /**
+   * Returns an array giving the weights of the parameters to this operator,
+   * or null if no such information is available. The array is a copy of the
+   * internal data to ensure external modification is ignored.
+   * 
+   * @return The arg weights.
+   */
+  public final int[] getArgWeights() {
+    return
+      this.weights == null
+      ? null
+      : Arrays.copyOf(this.weights, this.weights.length);
   }
 
   /**
@@ -1328,12 +1400,12 @@ public class OpDefNode extends OpDefOrDeclNode
    * of the tree that is displayed.
    */
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
     String ret = "\n*OpDefNode: " + this.getName().toString()
                 + "\n  "
-                + super.toString(depth)
+                + super.toString(depth, errors)
                 + "\n  local: " + local
                 + "\n  letInLevel: " + letInLevel
                 + "\n  inRecursive: " + inRecursive
@@ -1350,7 +1422,7 @@ public class OpDefNode extends OpDefOrDeclNode
                           " (uid: " + originallyDefinedInModule.myUID + ")"))
                 + ((stepNode == null) ? "" :
                         ("\n  stepNode: " +
-                          Strings.indent(4,stepNode.toString(depth-3))))
+                          Strings.indent(4,stepNode.toString(depth-3, errors))))
                                                    ;
 
 //  nextDependency has been removed.
@@ -1361,7 +1433,7 @@ public class OpDefNode extends OpDefOrDeclNode
       String tempString = "\n  Formal params: " + params.length;
       for (int i = 0; i < params.length; i++) {
         tempString += Strings.indent(4, ((params[i] != null)
-                                         ? params[i].toString(depth-1)
+                                         ? params[i].toString(depth-1, errors)
                                          : "\nnull"));
       }
       ret += tempString;
@@ -1380,7 +1452,7 @@ public class OpDefNode extends OpDefOrDeclNode
       }
     }
     if (body != null) {
-      ret += Strings.indent(2,"\nBody:" + Strings.indent(2,body.toString(depth-1)));
+      ret += Strings.indent(2,"\nBody:" + Strings.indent(2,body.toString(depth-1, errors)));
     }
     else {
       ret += Strings.indent(2,"\nBody: null");
@@ -1392,7 +1464,7 @@ public class OpDefNode extends OpDefOrDeclNode
     ***********************************************************************/
     if (labels != null) {
        ret += "\n  Labels: " ;
-       Enumeration list = labels.keys() ;
+       Enumeration<UniqueString> list = labels.keys() ;
        while (list.hasMoreElements()) {
           ret += ((UniqueString) list.nextElement()).toString() + "  " ;
          } ;
@@ -1438,25 +1510,48 @@ public class OpDefNode extends OpDefOrDeclNode
     }
   }
 
-  protected Element getSymbolElement(Document doc, SymbolContext context) {
+  protected Element getSymbolElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element ret = null;
     switch (getKind()) {
       case UserDefinedOpKind:
         ret = doc.createElement("UserDefinedOpKind");
         ret.appendChild(appendText(doc,"uniquename",getName().toString()));
         ret.appendChild(appendText(doc,"arity",Integer.toString(getArity())));
-        ret.appendChild(appendElement(doc,"body",body.export(doc,context)));
+        ret.appendChild(appendElement(doc, "originalOperator", this.getSource().export(doc, context, filter)));
+        ret.appendChild(appendElement(doc, "originallyDefinedInModule", this.getOriginallyDefinedInModuleNode().export(doc, context, filter)));
+        ret.appendChild(appendElement(doc,"body",body.export(doc,context, filter)));
+        final Element arguments = doc.createElement("params");
+        ret.appendChild(arguments);
         if (params != null) {
-          Element arguments = doc.createElement("params");
           for (int i=0; i<params.length; i++) {
             Element lp = doc.createElement("leibnizparam");
-            lp.appendChild(params[i].export(doc,context));
+            lp.appendChild(params[i].export(doc,context, filter));
             if (isLeibnizArg != null && isLeibnizArg[i]) lp.appendChild(doc.createElement("leibniz"));
             arguments.appendChild(lp);
           }
-          ret.appendChild(arguments);
-      }
-        if (inRecursive) ret.appendChild(doc.createElement("recursive"));
+        }
+
+        if (getPreComments().length > 0) {
+          ret.appendChild(appendCDATA(doc, "pre-comments", Arrays.stream(getPreComments()).filter(Objects::nonNull)
+              // Do not trim to preserve indentation of comments.
+              .map(String::stripTrailing).filter(s -> !s.isEmpty())
+              // Use "\n" rather than System.lineSeparator(): XML 1.0 §2.11
+              // normalizes line endings to LF, so \r\n would not survive a
+              // round-trip through a conformant XML parser.
+              .collect(Collectors.joining("\n"))));
+        }
+
+        if (inRecursive) {
+          ret.appendChild(doc.createElement("recursive"));
+        }
+
+        if (recursiveSection >= 0) {
+          ret.appendChild(appendText(doc, "recursiveSection", Integer.toString(recursiveSection)));
+        }
+
+        if (this.isLocal()) {
+          ret.appendChild(doc.createElement("local"));
+        }
       break;
       case BuiltInKind:
         ret = doc.createElement("BuiltInKind");
@@ -1466,7 +1561,7 @@ public class OpDefNode extends OpDefOrDeclNode
         if (params != null) {
           for (int i=0; i<params.length; i++) {
             Element lp = doc.createElement("leibnizparam");
-            lp.appendChild(params[i].export(doc,context));
+            lp.appendChild(params[i].export(doc,context, filter));
             if (isLeibnizArg != null && isLeibnizArg[i]) lp.appendChild(doc.createElement("leibniz"));
             arguments2.appendChild(lp);
           }
@@ -1476,6 +1571,9 @@ public class OpDefNode extends OpDefOrDeclNode
       case ModuleInstanceKind:
         ret = doc.createElement("ModuleInstanceKind");
         ret.appendChild(appendText(doc,"uniquename",getName().toString()));
+        if (this.isLocal()) {
+          ret.appendChild(doc.createElement("local"));
+        }
         break;
       default: throw new IllegalArgumentException("unsupported kind: " + getKind() + " in xml export");
     }

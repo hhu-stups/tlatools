@@ -33,6 +33,7 @@ import java.util.Set;
 
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.SemanticNode;
+import tla2sany.semantic.Subst;
 import tla2sany.st.Location;
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -157,6 +158,11 @@ public class OpApplNodeWrapper extends CostModelNode implements Comparable<OpApp
 		return this.root;
 	}
 	
+	@Override
+	public CostModel getSubst(final Subst subst) {
+		return getRoot().getSubst(subst);
+	}
+	
 	private final Set<Integer> seen = new HashSet<>();
 	
 	@Override
@@ -186,7 +192,7 @@ public class OpApplNodeWrapper extends CostModelNode implements Comparable<OpApp
 		
 		// TODO Not all places in Tool lookup the correct CM yet. This should only be an
 		// engineering effort though.
-		if (seen.add(eon.myUID)) {
+		if (TLCGlobals.warn && seen.add(eon.myUID)) {
 			//...only report it once to not spam the Toolbox console.
 			MP.printMessage(EC.TLC_COVERAGE_MISMATCH, new String[] { eon.toString(), this.toString() });
 		}

@@ -1,5 +1,6 @@
 /*******************************************************************************
  * Copyright (c) 2018 Microsoft Research. All rights reserved. 
+ * Copyright (c) 2026 NVIDIA Corporation. All rights reserved.
  *
  * The MIT License (MIT)
  * 
@@ -43,11 +44,13 @@ import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.LetInNode;
 import tla2sany.semantic.OpApplNode;
+import tla2sany.semantic.OpDeclNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.Subst;
 import tla2sany.semantic.SubstInNode;
 import tla2sany.semantic.SymbolNode;
+import tla2sany.st.Location;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.output.OutputCollector;
@@ -57,6 +60,8 @@ import tlc2.tool.coverage.ActionWrapper.Relation;
 import tlc2.util.Context;
 import tlc2.util.ObjLongTable;
 import tlc2.util.Vect;
+import tlc2.util.statistics.CountDistinct;
+import util.UniqueString;
 
 /**
  * <h1>Why a CostModel:</h1> Why a CostModelCreator to traverses the semantic
@@ -164,8 +169,9 @@ public class CostModelCreator extends ExplorerVisitor {
 	private ActionWrapper root;
 	private Context ctx = Context.Empty;
 	
-	private CostModelCreator(final SemanticNode root, final ITool tool) {
+	private CostModelCreator(final SemanticNode root, final ActionWrapper aw, final ITool tool) {
 		this.tool = tool;
+		this.root = aw;
 		this.stack.push(new RecursiveOpApplNodeWrapper());
 		root.walkGraph(new CoverageHashTable(opDefNodes), this);
 	}
@@ -173,7 +179,7 @@ public class CostModelCreator extends ExplorerVisitor {
 	// root cannot be type OpApplNode but has to be SemanticNode (see Test216).
 	private CostModelCreator(final ITool tool) {
 		this.tool = tool;
-		// MAK 10/08/2018: Annotate OApplNodes in the semantic tree that correspond to
+		// MAK 10/08/2018: Annotate OpApplNodes in the semantic tree that correspond to
 		// primed vars. It is unclear why OpApplNodes do not get marked as primed when
 		// instantiated. The logic in Tool#getPrimedLocs is too obscure to tell.
 		final ObjLongTable<SemanticNode>.Enumerator<SemanticNode> keys = tool.getPrimedLocs().keys();
@@ -246,7 +252,7 @@ public class CostModelCreator extends ExplorerVisitor {
 				final OpDefNode odn = (OpDefNode) val;
 				final ExprNode body = odn.getBody();
 				if (body instanceof OpApplNode) {
-					final CostModelCreator substitution = new CostModelCreator(body, tool);
+					final CostModelCreator substitution = new CostModelCreator(body, root, tool);
 					oan.addChild((OpApplNodeWrapper) substitution.getModel());
 				}
 			}			
@@ -323,7 +329,7 @@ public class CostModelCreator extends ExplorerVisitor {
 			if (this.substs.containsKey(exploreNode)) {
 				final Subst subst = this.substs.get(exploreNode);
 				assert subst.getExpr() == oan.getNode();
-				subst.setCM(oan);
+				root.putSubst(subst, oan);
 			}
 			
 			final CostModelNode parent = stack.peek();
@@ -388,7 +394,9 @@ public class CostModelCreator extends ExplorerVisitor {
 		}
 
 		for (Action invariant : tool.getInvariants()) {
-			invariant.cm = collector.getCM(invariant, Relation.PROP);
+			if (!invariant.isInternal()) {
+				invariant.cm = collector.getCM(invariant, Relation.PROP);
+			}
 		}
 		
 		// action constraints
@@ -409,7 +417,7 @@ public class CostModelCreator extends ExplorerVisitor {
 		}
 		
         // https://github.com/tlaplus/tlaplus/issues/413#issuecomment-577304602
-        if (Boolean.getBoolean(CostModelCreator.class.getName() + ".implied")) {
+        if (Boolean.parseBoolean(System.getProperty(CostModelCreator.class.getName() + ".implied", "true"))) {
     		for (Action impliedInits : tool.getImpliedInits()) {
     			impliedInits.cm = collector.getCM(impliedInits, Relation.PROP);
     		}
@@ -417,11 +425,46 @@ public class CostModelCreator extends ExplorerVisitor {
     			impliedActions.cm = collector.getCM(impliedActions, Relation.PROP);
     		}
         }
+        
+        for (OpDeclNode odn : tool.getSpecProcessor().getVariablesNodes()) {
+			odn.setCountDistinct(new CountDistinct.SyncedHyperLogLog(10));
+		}
 	}
 	
 	public static void report(final ITool tool, final long startTime) {
-        MP.printMessage(EC.TLC_COVERAGE_START);
-        OutputCollector.setModuleNode(tool.getRootModule());
+		report(tool);
+
+		// Notify users about the performance overhead related to coverage collection
+		// after N minutes of model checking. The assumption is that a user has little
+		// interest in coverage for a large (long-running) model anyway. In the future
+		// it is hopefully possible to switch from profiling to sampling to relax the
+		// performance overhead of coverage and cost statistics.
+		final long l = System.currentTimeMillis() - startTime;
+		if (l > (5L * 60L * 1000L)) {
+			MP.printMessage(EC.TLC_COVERAGE_END_OVERHEAD);
+		} else {
+			MP.printMessage(EC.TLC_COVERAGE_END);
+		}
+	}
+
+	private static void report(final ITool tool) {
+		MP.printMessage(EC.TLC_COVERAGE_START);
+		OutputCollector.setModuleNode(tool.getRootModule());
+		
+		// VARIABLE and VARIABLES
+		for (final OpDeclNode odn : tool.getSpecProcessor().getVariablesNodes()) {
+			final long count = odn.getCountDistinct().count();
+			// 'count' may be zero if report is evaluated before state-space exploration
+			// begins. Luckily, Noop#count returns -1 in such cases.
+			if (count >= 0) {
+				final UniqueString varName = odn.getName();
+				final Location location = odn.getLocation();
+				MP.printMessage(EC.TLC_COVERAGE_VAR,
+						new String[] { varName.toString(), location.toString(), String.valueOf(count) });
+			}
+		}
+		
+		// INIT (or SPECIFICATION)
     	final Vect<Action> init = tool.getInitStateSpec();
     	for (int i = 0; i < init.size(); i++) {
     		final Action initAction = init.elementAt(i);
@@ -437,6 +480,14 @@ public class CostModelCreator extends ExplorerVisitor {
     	// producing bogus results (see CostModelCreator.preVisit(ExploreNode) above).
     	final Action[] actions = tool.getActions();
         final Set<CostModel> reported = new HashSet<>();
+		// Let A be a sub-action with non-zero arity, i.e. a sub-action that has one or
+		// more parameters ("context"). TLC creates an action instance for each
+		// parameter in the set defining the set, if the set of parameter is
+		// constant-level. In other words, TLC may generate multiple Actions with the
+		// same location. Thus, sorting Action instances based on location
+		// non-deterministically eliminates the parameter dimension.  For coverage
+        // reporting, this is acceptable assuming that coverage data is uniform.
+        // However, this assumption doesn't hold if the model uses symmetry reduction.
         final Set<Action> sortedActions = new TreeSet<>(new Comparator<Action>() {
 			@Override
 			public int compare(Action o1, Action o2) {
@@ -452,8 +503,10 @@ public class CostModelCreator extends ExplorerVisitor {
 		}
         
         for (Action invariant : tool.getInvariants()) {
-        	//TODO May need to be ordered similar to next-state actions above.
-        	invariant.cm.report();
+			if (!invariant.isInternal()) {
+	        	//TODO May need to be ordered similar to next-state actions above.
+	        	invariant.cm.report();
+			}
 		}
         
 		// action constraints
@@ -470,7 +523,7 @@ public class CostModelCreator extends ExplorerVisitor {
 		}
         
         // https://github.com/tlaplus/tlaplus/issues/413#issuecomment-577304602
-        if (Boolean.getBoolean(CostModelCreator.class.getName() + ".implied")) {
+        if (Boolean.parseBoolean(System.getProperty(CostModelCreator.class.getName() + ".implied", "true"))) {
     		for (Action impliedInits : tool.getImpliedInits()) {
     			impliedInits.cm.report();
     		}
@@ -478,17 +531,5 @@ public class CostModelCreator extends ExplorerVisitor {
     			impliedActions.cm.report();
     		}
         }
-       
-		// Notify users about the performance overhead related to coverage collection
-		// after N minutes of model checking. The assumption is that a user has little
-		// interest in coverage for a large (long-running) model anyway.  In the future
-        // it is hopefully possible to switch from profiling to sampling to relax the
-        // performance overhead of coverage and cost statistics.
-		final long l = System.currentTimeMillis() - startTime;
-		if (l > (5L * 60L * 1000L)) {
-			MP.printMessage(EC.TLC_COVERAGE_END_OVERHEAD);
-		} else {
-			MP.printMessage(EC.TLC_COVERAGE_END);
-		}
 	}
 }

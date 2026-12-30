@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Mon 30 Apr 2007 at 13:21:03 PST by lamport
 //      modified on Fri Aug 10 15:09:28 PDT 2001 by yuanyu
@@ -17,10 +18,10 @@ import tlc2.value.IValueOutputStream;
 import tlc2.value.Values;
 import util.Assert;
 
-public class SetCupValue extends EnumerableValue implements Enumerable {
+public class SetCupValue extends EnumerableValue implements Enumerable, ParenthesizedSubset {
   public final Value set1;
   public final Value set2;
-  protected SetEnumValue cupSet;
+  protected volatile SetEnumValue cupSet;
 
   /* Constructor */
   public SetCupValue(Value set1, Value set2) {
@@ -40,8 +41,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final int compareTo(Object obj) {
     try {
-      this.convertAndCache();
-      return this.cupSet.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -51,8 +51,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
 
   public final boolean equals(Object obj) {
     try {
-      this.convertAndCache();
-      return this.cupSet.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -113,8 +112,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final int size() {
     try {
-      this.convertAndCache();
-      return this.cupSet.size();
+      return this.convertAndCache().size();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -125,9 +123,8 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final boolean isNormalized() {
     try {
-      return (this.cupSet != null &&
-        this.cupSet != SetEnumValue.DummyEnum &&
-        this.cupSet.isNormalized());
+      final SetEnumValue cupSet = this.cupSet;
+      return cupSet != null && cupSet.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -138,8 +135,9 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final Value normalize() {
     try {
-      if (this.cupSet != null && this.cupSet != SetEnumValue.DummyEnum) {
-        this.cupSet.normalize();
+      final SetEnumValue cupSet = this.cupSet;
+      if (cupSet != null) {
+        cupSet.normalize();
       }
       return this;
     }
@@ -154,12 +152,6 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
 	    try {
       set1.deepNormalize();
       set2.deepNormalize();
-      if (cupSet == null) {
-        cupSet = SetEnumValue.DummyEnum;
-      }
-      else if (cupSet != SetEnumValue.DummyEnum) {
-        cupSet.deepNormalize();
-      }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
 	      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -181,28 +173,16 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
 	@Override
 	public final void write(final IValueOutputStream vos) throws IOException {
-		cupSet.write(vos);
+		convertAndCache().write(vos);
 	}
 
   /* The fingerprint methods */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.cupSet.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -213,8 +193,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.cupSet.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -222,28 +201,26 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
     }
   }
 
-  private final void convertAndCache() {
-    if (this.cupSet == null) {
-      this.cupSet = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  private final SetEnumValue convertAndCache() {
+    SetEnumValue cupSet = this.cupSet;
+    if (cupSet == null) {
+      cupSet = (SetEnumValue) this.toSetEnum();
+      cupSet.deepNormalize();
+      this.cupSet = cupSet;
     }
-    else if (this.cupSet == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.cupSet == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.cupSet == SetEnumValue.DummyEnum) {	this.cupSet = val; }
-      }
-    }
+    return cupSet;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.cupSet != null && this.cupSet != SetEnumValue.DummyEnum) {
-        return this.cupSet;
+      final SetEnumValue cupSet = this.cupSet;
+      if (cupSet != null) {
+        return cupSet;
       }
       ValueVec vals = new ValueVec();
       ValueEnumeration Enum = this.elements();
@@ -267,9 +244,9 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
       }
       catch (Throwable e) { if (!swallow) throw e; }
 
-      sb = this.set1.toString(sb, offset, swallow);
+      sb = this.set1.toStringForCupCapDiff(sb, offset, swallow);
       sb = sb.append(" \\cup ");
-      sb = this.set2.toString(sb, offset, swallow);
+      sb = this.set2.toStringForCupCapDiff(sb, offset, swallow);
       return sb;
     }
     catch (RuntimeException | OutOfMemoryError e) {
@@ -281,10 +258,11 @@ public class SetCupValue extends EnumerableValue implements Enumerable {
   @Override
   public final ValueEnumeration elements() {
     try {
-      if (this.cupSet == null || this.cupSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue cupSet = this.cupSet;
+      if (cupSet == null) {
         return new Enumerator();
       }
-      return this.cupSet.elements();
+      return cupSet.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }

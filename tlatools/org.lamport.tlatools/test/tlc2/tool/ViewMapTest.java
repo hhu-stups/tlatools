@@ -25,6 +25,7 @@
  ******************************************************************************/
 package tlc2.tool;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -33,9 +34,12 @@ import java.util.List;
 
 import org.junit.Test;
 
+import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.EC.ExitStatus;
 import tlc2.tool.liveness.ModelCheckerTestCase;
+import tlc2.value.IValue;
+import tlc2.value.impl.IntValue;
 
 public class ViewMapTest extends ModelCheckerTestCase {
 
@@ -59,22 +63,32 @@ public class ViewMapTest extends ModelCheckerTestCase {
 		expectedTrace.add("/\\ buffer = <<\"d\">>\n/\\ waitset = {c2}");
 
 		expectedTrace.add("/\\ buffer = <<\"d\">>\n/\\ waitset = {c2, p1}");
-		expectedTrace.add("/\\ buffer = << >>\n/\\ waitset = {p1}");
-		expectedTrace.add("/\\ buffer = << >>\n/\\ waitset = {c1, p1}");
-		expectedTrace.add("/\\ buffer = << >>\n/\\ waitset = {c1, c2, p1}");
+		expectedTrace.add("/\\ buffer = <<>>\n/\\ waitset = {p1}");
+		expectedTrace.add("/\\ buffer = <<>>\n/\\ waitset = {c1, p1}");
+		expectedTrace.add("/\\ buffer = <<>>\n/\\ waitset = {c1, c2, p1}");
 		final List<String> expectedActions = new ArrayList<>();
 		expectedActions.add(isExtendedTLCState()
 				? "<Init line 53, col 9 to line 56, col 63 of module ViewMap>"
 				: TLCStateInfo.INITIAL_PREDICATE);
-		expectedActions.add("<lbc line 73, col 14 to line 84, col 60 of module ViewMap>");
-		expectedActions.add("<lbc line 73, col 14 to line 84, col 60 of module ViewMap>");
-		expectedActions.add("<lbp line 58, col 14 to line 69, col 60 of module ViewMap>");
-		expectedActions.add("<lbp line 58, col 14 to line 69, col 60 of module ViewMap>");
-		expectedActions.add("<lbc line 73, col 14 to line 84, col 60 of module ViewMap>");
-		expectedActions.add("<lbc line 73, col 14 to line 84, col 60 of module ViewMap>");
-		expectedActions.add("<lbc line 73, col 14 to line 84, col 60 of module ViewMap>");
+		expectedActions.add("<lbc(c1) line 73, col 14 to line 84, col 60 of module ViewMap>");
+		expectedActions.add("<lbc(c2) line 73, col 14 to line 84, col 60 of module ViewMap>");
+		expectedActions.add("<lbp(p1) line 58, col 14 to line 69, col 60 of module ViewMap>");
+		expectedActions.add("<lbp(p1) line 58, col 14 to line 69, col 60 of module ViewMap>");
+		expectedActions.add("<lbc(c1) line 73, col 14 to line 84, col 60 of module ViewMap>");
+		expectedActions.add("<lbc(c1) line 73, col 14 to line 84, col 60 of module ViewMap>");
+		expectedActions.add("<lbc(c2) line 73, col 14 to line 84, col 60 of module ViewMap>");
 		assertTraceWith(recorder.getRecords(EC.TLC_STATE_PRINT2), expectedTrace, expectedActions);
 
 		assertUncovered("line 91, col 60 to line 91, col 73 of module ViewMap: 0");
+		
+		// Assert POSTCONDITION.
+		assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));
+		assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));
+
+		// Check that POSTCONDITION wrote the number of generated states to a TLCSet
+		// register.
+		final List<IValue> allValue = TLCGlobals.mainChecker.getAllValue(42);
+		assertTrue(!allValue.isEmpty());
+		assertEquals(IntValue.gen(43), allValue.get(0));
 	}
 }

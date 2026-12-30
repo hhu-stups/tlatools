@@ -43,10 +43,10 @@ PermsOf(Arr) ==
   end algorithm
 *)
                     
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-749f221938b5b2dde2ae6c5d6a23511d
-VARIABLES A, returnVal, pc, stack, qlo, qhi, pivot
+\* BEGIN TRANSLATION (chksum(pcal) = "3cfb9047" /\ chksum(tla) = "69a3ce3c")
+VARIABLES pc, A, returnVal, stack, qlo, qhi, pivot
 
-vars == << A, returnVal, pc, stack, qlo, qhi, pivot >>
+vars == << pc, A, returnVal, stack, qlo, qhi, pivot >>
 
 Init == (* Global variables *)
         /\ A \in [1..ArrayLen -> 1..ArrayLen]
@@ -124,7 +124,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 Termination == <>(pc = "Done")
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-d263fef6f518e6f97b673c4d40ca9921
+\* END TRANSLATION
 
 Invariant == 
    (pc = "Done") => \A i, j \in 1..ArrayLen :

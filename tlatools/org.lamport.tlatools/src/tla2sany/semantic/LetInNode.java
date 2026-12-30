@@ -5,6 +5,7 @@ package tla2sany.semantic;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -110,7 +111,7 @@ implements ExploreNode, LevelConstants {
 
   @Override
   @SuppressWarnings("unchecked")
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
     if (this.levelChecked >= itr) return this.levelCorrect;
     levelChecked = itr ;
 
@@ -123,15 +124,15 @@ implements ExploreNode, LevelConstants {
     * check.)                                                              *
     ***********************************************************************/
       if (   (this.opDefs[i].getKind() != ModuleInstanceKind)
-          && !this.opDefs[i].levelCheck(itr)) {
+          && !this.opDefs[i].levelCheck(itr, errors)) {
         this.levelCorrect = false;
       }
     }
-    if (!this.body.levelCheck(itr)) {
+    if (!this.body.levelCheck(itr, errors)) {
       this.levelCorrect = false;
     }
     for (int i = 0; i < this.insts.length; i++) {
-      if (!this.insts[i].levelCheck(itr)) {
+      if (!this.insts[i].levelCheck(itr, errors)) {
         this.levelCorrect = false;
       }
     }
@@ -144,9 +145,10 @@ implements ExploreNode, LevelConstants {
     * don't think this is needed and that everything works fine despite    *
     * the aliasing of the levelParams and allParams fields of this node    *
     * and its body to the same HashSets, but it doesn't hurt to be safe.   *
+    * 23 October 2023: Replaced ".clone" with copy constructor.            *
     ***********************************************************************/
-    this.levelParams = (HashSet<SymbolNode>)this.body.getLevelParams().clone();
-    this.allParams   = (HashSet<SymbolNode>) this.body.getAllParams().clone();
+    this.levelParams = new HashSet<>(this.body.getLevelParams());
+    this.allParams   = new HashSet<>(this.body.getAllParams());
 
 //    this.levelConstraints = new SetOfLevelConstraints();
     this.levelConstraints.putAll(this.body.getLevelConstraints());
@@ -262,14 +264,14 @@ implements ExploreNode, LevelConstants {
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
-    String ret = "\n*LetInNode: " + super.toString(depth);
+    String ret = "\n*LetInNode: " + super.toString(depth, errors);
     /***********************************************************************
     * Print context.                                                       *
     ***********************************************************************/
-    Vector contextEntries = context.getContextEntryStringVector(1,false);
+    final Vector<String> contextEntries = context.getContextEntryStringVector(1,false, errors);
       /*********************************************************************
       * The depth argument 1 of getContextEntryStringVector causes only    *
       * the name and node uid of the entry and not the node itself to be   *
@@ -278,7 +280,7 @@ implements ExploreNode, LevelConstants {
     if (contextEntries != null) {
       for (int i = 0; i < contextEntries.size(); i++) {
         if (contextEntries.elementAt(i) != null) {
-          ret += Strings.indent(2, (String)contextEntries.elementAt(i));
+          ret += Strings.indent(2, contextEntries.elementAt(i));
         }
         else {
           ret += "*** null ***"; };
@@ -291,16 +293,16 @@ implements ExploreNode, LevelConstants {
 //    for (int i = 0; i < opDefs.length; i++) {
 //      ret += Strings.indent(2,"\nDef:" + Strings.indent(2, opDefs[i].toString(depth-1)));
 //    }
-    ret += Strings.indent(2, "\nBody:" + Strings.indent(2, body.toString(depth-1)));
+    ret += Strings.indent(2, "\nBody:" + Strings.indent(2, body.toString(depth-1, errors)));
     return ret;
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element ret = doc.createElement("LetInNode");
-    ret.appendChild(appendElement(doc,"body",body.export(doc,context)));
+    ret.appendChild(appendElement(doc,"body",body.export(doc,context, filter)));
     Element arguments = doc.createElement("opDefs");
-    for (int i=0; i<opDefs.length; i++) arguments.appendChild(opDefs[i].export(doc,context));
+    for (int i=0; i<opDefs.length; i++) arguments.appendChild(opDefs[i].export(doc,context, filter));
     ret.appendChild(arguments);
 
     return ret;

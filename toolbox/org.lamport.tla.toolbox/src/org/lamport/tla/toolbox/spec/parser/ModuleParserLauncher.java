@@ -1,6 +1,5 @@
 package org.lamport.tla.toolbox.spec.parser;
 
-import java.io.PrintStream;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.Vector;
@@ -25,14 +24,17 @@ import org.lamport.tla.toolbox.util.ResourceHelper;
 import org.lamport.tla.toolbox.util.TLAMarkerHelper;
 import org.lamport.tla.toolbox.util.TLAMarkerInformationHolder;
 
-import tla2sany.drivers.InitException;
 import tla2sany.drivers.SANY;
 import tla2sany.drivers.SemanticException;
 import tla2sany.modanalyzer.ParseUnit;
 import tla2sany.modanalyzer.SpecObj;
+import tla2sany.output.LogLevel;
+import tla2sany.output.SanyOutput;
+import tla2sany.output.SimpleSanyOutput;
 import tla2sany.parser.ParseException;
-import tla2sany.semantic.AbortException;
+import tla2sany.semantic.ErrorCode;
 import tla2sany.semantic.Errors;
+import tla2sany.semantic.Errors.ErrorDetails;
 import tla2sany.semantic.ExternalModuleTable;
 import util.FilenameToStream;
 import util.ToolIO;
@@ -141,11 +143,6 @@ public class ModuleParserLauncher
         // Initialize the module variables
         SpecObj moduleSpec = new SpecObj(ResourceHelper.getModuleName(moduleFilename), resolver);
 
-        // The parsing methods take a PrintStream on which they print out some
-        // (but hardly all) error messages.
-        // They're called with this one.
-        PrintStream outputStr = ToolIO.out;
-
         // get the time stamp for the call of the parser
         long parserCallTime = System.currentTimeMillis();
 
@@ -153,21 +150,16 @@ public class ModuleParserLauncher
         {
             // should cancel?
             checkCancel(monitor);
-            SANY.frontEndInitialize(moduleSpec, outputStr);
+            SANY.frontEndInitialize();
             // should cancel?
             checkCancel(monitor);
-            SANY.frontEndParse(moduleSpec, outputStr, false);
+            SanyOutput out = new SimpleSanyOutput(ToolIO.out, LogLevel.INFO);
+            SANY.frontEndParse(moduleSpec, out, false);
             // should cancel?
             checkCancel(monitor);
-            SANY.frontEndSemanticAnalysis(moduleSpec, outputStr, true);
+            SANY.frontEndSemanticAnalysis(moduleSpec, out, true);
             // should cancel?
             checkCancel(monitor);
-        } catch (InitException e)
-        {
-            // set spec status
-            specStatus = IParseConstants.UNKNOWN_ERROR;
-            return new ParseResult(specStatus, null, parseResource, parseErrors, semanticErrors, parserCallTime);
-
         } catch (ParseException e)
         {
             // I believe that this exception is thrown iff there is a parsing
@@ -189,39 +181,6 @@ public class ModuleParserLauncher
             semanticErrors = moduleSpec.semanticErrors;
             if (semanticErrors != null)
             {
-                // add global context errors to semantic errors because they should
-                // be treated the same way by the toolbox
-                // these errors include defining the same operator
-                // in two different modules that are extended
-                Errors globalContextErrors = moduleSpec.getGlobalContextErrors();
-
-                // globalContextErrors contains errors, aborts, and warnings
-                // each should be added to semanticErrors
-                String[] errors = globalContextErrors.getErrors();
-                for (int i = 0; i < errors.length; i++)
-                {
-                    semanticErrors.addError(null, errors[i]);
-                }
-
-                String[] aborts = globalContextErrors.getAborts();
-                for (int i = 0; i < aborts.length; i++)
-                {
-                    try
-                    {
-                        semanticErrors.addAbort(aborts[i], false);
-                    } catch (AbortException e)
-                    {
-                        Activator.getDefault().logDebug("Abort exception thrown in ModuleParserLauncher."
-                                + "This is a bug. There should not be an AbortException thrown here.");
-                    }
-                }
-
-                String[] warnings = globalContextErrors.getWarnings();
-                for (int i = 0; i < warnings.length; i++)
-                {
-                    semanticErrors.addWarning(null, warnings[i]);
-                }
-
                 if (semanticErrors.getNumMessages() > 0)
                 {
                     if (semanticErrors.isSuccess())
@@ -452,12 +411,13 @@ public class ModuleParserLauncher
 
                 // Test for special case of importing unknown module. (added 5
                 // Sep 2009 by lamport)
-                String[] abortMsgs = result.getParseErrors().getAborts();
-                if ((abortMsgs.length > 0) && (abortMsgs[0].indexOf("Cannot find source file for module") != -1))
-                {
-                    parsingModuleIndex = abortMsgs[0].indexOf("imported in module ") + 19;
-                    nameToFind = abortMsgs[0].substring(parsingModuleIndex, abortMsgs[0].indexOf(".",
-                            parsingModuleIndex + 1));
+                for (final ErrorDetails abortDetails : result.getParseErrors().getErrorDetails()) {
+                    if (abortDetails.getCode() == ErrorCode.MODULE_FILE_CANNOT_BE_FOUND) {
+                        final String abortMsg = abortDetails.getMessage();
+                        parsingModuleIndex = abortMsg.indexOf("imported in module ") + 19;
+                        nameToFind = abortMsg.substring(parsingModuleIndex, abortMsg.indexOf(".",
+                                parsingModuleIndex + 1));
+                    }
                 }
 
                 // Correct the capitalization of nameToFind, if necessary.
@@ -529,11 +489,12 @@ public class ModuleParserLauncher
                     // the abort in parseErrors
                     if (result.getParseErrors() != null)
                     {
-                        String[] aborts = result.getParseErrors().getAborts();
+                        String[] aborts = result.getParseErrors().getErrors();
                         if (aborts.length > 0)
                         {
-                            // error message
-                            message = aborts[0];
+                            // The error message triggering the abort will be
+                            // the most recent, so get the last message.
+                            message = aborts[aborts.length - 1];
                         }
                     }
                     // Unless this is the one abort in which err.moduleName can
@@ -572,11 +533,10 @@ public class ModuleParserLauncher
             if (result.getSemanticErrors() != null)
             {
 
-                String[][] errors = { result.getSemanticErrors().getAborts(), result.getSemanticErrors().getErrors(),
-                        result.getSemanticErrors().getWarnings() };
-                int[] holderType = { IMarker.SEVERITY_ERROR, IMarker.SEVERITY_ERROR, IMarker.SEVERITY_WARNING };
+                String[][] errors = { result.getSemanticErrors().getErrors(), result.getSemanticErrors().getWarnings() };
+                int[] holderType = { IMarker.SEVERITY_ERROR, IMarker.SEVERITY_WARNING };
 
-                for (int j = 0; j < 3; j++)
+                for (int j = 0; j < errors.length; j++)
                 {
                     for (int i = 0; i < errors[j].length; i++)
                     {

@@ -26,6 +26,7 @@ import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -277,7 +278,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
 
 //  public final ModuleNode getModuleNode() { return this.moduleNode; }
 
-  public final boolean match( OpApplNode test, ModuleNode mn ) {
+  public final boolean match( OpApplNode test, ModuleNode mn, Errors errors ) {
     /***********************************************************************
     * True iff the current object has the same arity as the node operator  *
     * of the OpApplNode test.                                              *
@@ -305,7 +306,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
     * then that LabelNode is returned; otherwise null is returned.         *
     ***********************************************************************/
     if (labels == null) {return null;} ;
-    return (LabelNode) labels.get(us) ;
+    return labels.get(us) ;
    }
 
   public boolean addLabel(LabelNode odn) {
@@ -326,8 +327,8 @@ public class ThmOrAssumpDefNode extends SymbolNode
     * `labels'.                                                            *
     ***********************************************************************/
     if (labels == null) {return new LabelNode[0];} ;
-    Vector<LabelNode> v = new Vector<>() ;
-    Enumeration<LabelNode> e = labels.elements() ;
+    final Vector<LabelNode> v = new Vector<>() ;
+    final Enumeration<LabelNode> e = labels.elements() ;
     while (e.hasMoreElements()) { v.addElement(e.nextElement()); } ;
     LabelNode[] retVal = new LabelNode[v.size()] ;
     for (int i = 0 ; i < v.size() ; i++)
@@ -420,7 +421,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
     * of opArg.                                                            *
     ***********************************************************************/
   @Override
-  public final boolean levelCheck(int itr) {
+  public final boolean levelCheck(int itr, Errors errors) {
       if (this.levelChecked >= itr) { return this.levelCorrect; }
       this.levelChecked = itr ;
 
@@ -440,7 +441,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
 
 
    // Level check the body:
-      this.levelCorrect = this.body.levelCheck(itr);
+      this.levelCorrect = this.body.levelCheck(itr, errors);
       this.level = this.body.getLevel();
 
       SetOfLevelConstraints lcSet = this.body.getLevelConstraints();
@@ -503,12 +504,12 @@ public class ThmOrAssumpDefNode extends SymbolNode
          } ;
       }
 
-      this.levelConstraints = (SetOfLevelConstraints)lcSet.clone();
+      this.levelConstraints = new SetOfLevelConstraints(lcSet);
       for (int i = 0; i < this.params.length; i++) {
         this.levelConstraints.remove(this.params[i]);
       }
 
-      this.argLevelConstraints = (SetOfArgLevelConstraints)alcSet.clone();
+      this.argLevelConstraints = new SetOfArgLevelConstraints(alcSet);
       for (int i = 0; i < this.params.length; i++) {
         int alen = this.params[i].getArity();
         for (int j = 0; j < alen; j++) {
@@ -592,11 +593,11 @@ public class ThmOrAssumpDefNode extends SymbolNode
    }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String ret =
           "\n*ThmOrAssumpDefNode: " + this.getName().toString() +
-            "  " + super.toString(depth) +
+            "  " + super.toString(depth, errors) +
             " arity: " + this.arity +
             " module: " + (originallyDefinedInModule != null
                              ? originallyDefinedInModule.getName().toString()
@@ -607,7 +608,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
       String tempString = "\nFormal params: " + params.length;
       for (int i = 0; i < params.length; i++) {
         tempString += Strings.indent(2, ((params[i] != null)
-                                        ? params[i].toString(depth-1)
+                                        ? params[i].toString(depth-1, errors)
                                          : "\nnull"));
         } ;
       ret += Strings.indent(2,tempString);
@@ -616,7 +617,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
         ret += Strings.indent(2,
                              "\nisTheorem(): " + theorem +
                              "\nBody:" +
-                              Strings.indent(2, this.body.toString(depth-1)) +
+                              Strings.indent(2, this.body.toString(depth-1, errors)) +
                              "\nsuffices: " + this.isSuffices());
       } // if
     /***********************************************************************
@@ -625,7 +626,7 @@ public class ThmOrAssumpDefNode extends SymbolNode
     ***********************************************************************/
     if (labels != null) {
        ret += "\n  Labels: " ;
-       Enumeration<UniqueString> list = labels.keys() ;
+       final Enumeration<UniqueString> list = labels.keys() ;
        while (list.hasMoreElements()) {
           ret += list.nextElement().toString() + "  " ;
          } ;
@@ -639,17 +640,18 @@ public class ThmOrAssumpDefNode extends SymbolNode
    *
    */
   protected String getNodeRef() {
+    // Instantiation yields definitions without a statement to point back to.
     if (theorem) {
-      assert(thmOrAssump instanceof TheoremNode);
+      assert(thmOrAssump == null || thmOrAssump instanceof TheoremNode);
       return "TheoremDefRef";
     }
     else {
-      assert(thmOrAssump instanceof  AssumeNode);
+      assert(thmOrAssump == null || thmOrAssump instanceof  AssumeNode);
       return "AssumeDefRef";
     }
   }
 
-  protected Element getSymbolElement(Document doc, tla2sany.xml.SymbolContext context) {
+  protected Element getSymbolElement(Document doc, tla2sany.xml.SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     assert(this.body != null); //A theorem or assumption definition without a body does not make sense.
     Element e = null;
     if (theorem) {
@@ -660,15 +662,15 @@ public class ThmOrAssumpDefNode extends SymbolNode
     }
 
     e.appendChild(appendText(doc, "uniquename", getName().toString() ));
-    e.appendChild(body.export(doc, context));
+    e.appendChild(body.export(doc, context, filter));
     return e;
   }
 
   /* overrides LevelNode.export and exports a UID reference instad of the full version*/
   @Override
-  public Element export(Document doc, SymbolContext context) {
+  public Element export(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     // first add symbol to context
-    context.put(this, doc);
+    context.put(this, doc, filter);
     Element e = doc.createElement(getNodeRef());
     e.appendChild(appendText(doc,"UID",Integer.toString(myUID)));
     return e;

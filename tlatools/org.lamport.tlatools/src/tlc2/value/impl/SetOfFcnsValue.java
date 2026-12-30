@@ -1,5 +1,6 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2021, Oracle and/or its affiliates.
 // Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
 //      modified on Sat 23 February 2008 at 10:17:11 PST by lamport
 //      modified on Fri Aug 10 15:09:46 PDT 2001 by yuanyu
@@ -7,7 +8,7 @@
 package tlc2.value.impl;
 
 import java.io.IOException;
-import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.Random;
 
 import tlc2.TLCGlobals;
@@ -19,10 +20,14 @@ import tlc2.value.IValueOutputStream;
 import tlc2.value.Values;
 import util.Assert;
 
+/**
+ * The set of functions [S -> T], whose elements are all functions f with
+ * DOMAIN f = S and f[x] \in T for all x \in S.
+ */
 public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   public final Value domain;        /* Function domain  */
   public final Value range;         /* Function range   */
-  protected SetEnumValue fcnSet;
+  protected volatile SetEnumValue fcnSet;
 
   /* Constructor */
   public SetOfFcnsValue(Value domain, Value range) {
@@ -42,8 +47,7 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final int compareTo(Object obj) {
     try {
-      this.convertAndCache();
-      return this.fcnSet.compareTo(obj);
+      return this.convertAndCache().compareTo(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -51,15 +55,45 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ESE_UnitDomain ==
+  //   ASSUME NEW S, NEW T, S = {}
+  //   PROVE  [S -> T] = { <<>> }
+  //
+  // THEOREM ESE_EmptyRange ==
+  //   ASSUME NEW S, NEW T, NEW w, w \in S, T = {}
+  //   PROVE  [S -> T] = {}
+  //
+  // THEOREM ESE_DomainDecides ==
+  //   ASSUME NEW S, NEW T, NEW R, NEW w, w \in R
+  //   PROVE  [S -> R] = [T -> R] <=> S = T
+  //
+  // THEOREM ESE_RangeDecides ==
+  //   ASSUME NEW S, NEW R, NEW Q, NEW w, w \in S
+  //   PROVE  [S -> R] = [S -> Q] <=> R = Q
+  //
+  // The witness w that the last two theorems need is what the two guards below
+  // rule out first: an empty domain makes [S -> T] the singleton { <<>> }
+  // whatever T is, and an empty co-domain makes it {} whatever the non-empty S
+  // is. Either set being one of the two therefore settles the equality on its
+  // own, and only the sets that are neither are left for the domains and the
+  // co-domains to decide.
   public final boolean equals(Object obj) {
     try {
       if (obj instanceof SetOfFcnsValue) {
         SetOfFcnsValue fcns = (SetOfFcnsValue)obj;
+
+        boolean isUnit1 = this.domain.isEmpty();
+        boolean isUnit2 = fcns.domain.isEmpty();
+        if (isUnit1 || isUnit2) { return isUnit1 == isUnit2; }
+
+        boolean isEmpty1 = this.range.isEmpty();
+        boolean isEmpty2 = fcns.range.isEmpty();
+        if (isEmpty1 || isEmpty2) { return isEmpty1 == isEmpty2; }
+
         return (this.domain.equals(fcns.domain) &&
           this.range.equals(fcns.range));
       }
-      this.convertAndCache();
-      return this.fcnSet.equals(obj);
+      return this.convertAndCache().equals(obj);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -67,6 +101,14 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ESE_FcnSetMember ==
+  //   ASSUME NEW S, NEW T, NEW f
+  //   PROVE  f \in [S -> T] <=> /\ f = [x \in DOMAIN f |-> f[x]]
+  //                             /\ DOMAIN f = S
+  //                             /\ \A x \in S : f[x] \in T
+  //
+  // The three conjuncts are toFcnRcd, the comparison of the domains, and the
+  // loop over the function's values below.
   @Override
   public final boolean member(Value elem) {
     try {
@@ -105,10 +147,41 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW S, NEW T, IsFiniteSet(S), IsFiniteSet(T)
+  //         PROVE  IsFiniteSet([S -> T])
+  //
+  // THEOREM ESE_UnitFinite ==
+  //   ASSUME NEW S, NEW T, S = {}
+  //   PROVE  IsFiniteSet([S -> T])
+  //
+  // THEOREM ESE_EmptyRangeFinite ==
+  //   ASSUME NEW S, NEW T, T = {}
+  //   PROVE  IsFiniteSet([S -> T])
+  //
+  // THEOREM ESE_SingletonRangeFinite ==
+  //   ASSUME NEW S, NEW T, NEW w, T = {w}
+  //   PROVE  IsFiniteSet([S -> T])
+  //
+  // The first theorem misses { <<>> } and {}: an empty domain or co-domain
+  // makes [S -> T] finite whatever the other argument is, so neither argument
+  // has to be finite. isEmpty is only asked of an argument that isFinite has
+  // answered for, because an empty set is finite, and asking one that TLC
+  // cannot enumerate, such as Nat \ {0}, would fail instead of answering.
   @Override
   public final boolean isFinite() {
     try {
-      return this.domain.isFinite() && this.range.isFinite();
+      final boolean finiteDomain = this.domain.isFinite();
+      if (finiteDomain && this.domain.isEmpty()) {
+        return true;
+      }
+      final boolean finiteRange = this.range.isFinite();
+      if (finiteRange && this.range.isEmpty()) {
+        return true;
+      }
+      if (finiteDomain && finiteRange) {
+        return true;
+      }
+      return finiteRange && this.range.size() == 1;
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -146,9 +219,37 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
+  // THEOREM ASSUME NEW T
+  //         PROVE  /\ IsFiniteSet([{} -> T])
+  //                /\ Cardinality([{} -> T]) = 1
+  //
+  // THEOREM ASSUME NEW S, NEW T, NEW x, x \notin S,
+  //                IsFiniteSet(T), IsFiniteSet([S -> T])
+  //         PROVE  /\ IsFiniteSet([S \cup {x} -> T])
+  //                /\ Cardinality([S \cup {x} -> T]) = Cardinality(T) * Cardinality([S -> T])
+  //
+  // The two theorems are an induction on the domain: the empty domain admits one
+  // function, and every further element x multiplies the number of functions by
+  // Cardinality(T), because a function on S \cup {x} is a function on S plus a
+  // value for x. The hypothesis x \notin S is what makes x one more element.
+  //
+  // The loop below is that induction, i.e. one multiplication per element of the
+  // domain, and not the closed form Cardinality(T)^Cardinality(S).
+  //
+  // THEOREM ASSUME NEW S, NEW T, NEW w, T = {w}
+  //         PROVE  Cardinality([S -> T]) = 1
   @Override
   public final int size() {
     try {
+      if (this.domain.isEmpty()) {
+        return 1;
+      }
+      if (this.range.isEmpty()) {
+        return 0;
+      }
+      if (this.range.size() == 1) {
+        return 1;
+      }
       int dsz = this.domain.size();
       int rsz = this.range.size();
       long sz = 1;
@@ -169,6 +270,12 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
 
 	@Override
 	protected boolean needBigInteger() {
+		if (this.domain.isEmpty() || this.range.isEmpty()) {
+			return false;
+		}
+		if (this.range.size() == 1) {
+			return false;
+		}
 		final int rsz = this.range.size();
 		final int dsz = this.domain.size();
 		long sz = 1;
@@ -184,10 +291,11 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final boolean isNormalized() {
     try {
-      if (this.fcnSet == null || this.fcnSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue fcnSet = this.fcnSet;
+      if (fcnSet == null) {
         return this.domain.isNormalized() && this.range.isNormalized();
       }
-      return this.fcnSet.isNormalized();
+      return fcnSet.isNormalized();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -198,12 +306,13 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final Value normalize() {
     try {
-      if (this.fcnSet == null || this.fcnSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue fcnSet = this.fcnSet;
+      if (fcnSet == null) {
         this.domain.normalize();
         this.range.normalize();
       }
       else {
-        this.fcnSet.normalize();
+        fcnSet.normalize();
       }
       return this;
     }
@@ -218,12 +327,6 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
 	    try {
       domain.deepNormalize();
       range.deepNormalize();
-      if (fcnSet == null) {
-        fcnSet = SetEnumValue.DummyEnum;
-      }
-      else if (fcnSet != SetEnumValue.DummyEnum) {
-        fcnSet.deepNormalize();
-      }
 	    }
 	    catch (RuntimeException | OutOfMemoryError e) {
 	      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -245,23 +348,11 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final IValue deepCopy() { return this; }
 
-  @Override
-  public final boolean assignable(Value val) {
-    try {
-      return this.equals(val);
-    }
-    catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
-    }
-  }
-
   /* The fingerprint  */
   @Override
   public final long fingerPrint(long fp) {
     try {
-      this.convertAndCache();
-      return this.fcnSet.fingerPrint(fp);
+      return this.convertAndCache().fingerPrint(fp);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -272,8 +363,7 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final IValue permute(IMVPerm perm) {
     try {
-      this.convertAndCache();
-      return this.fcnSet.permute(perm);
+      return this.convertAndCache().permute(perm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -281,29 +371,30 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
     }
   }
 
-  private final void convertAndCache() {
-    if (this.fcnSet == null) {
-      this.fcnSet = (SetEnumValue) this.toSetEnum();
+  /**
+   * Returns the normalized enumeration of this set, which this method caches.
+   * Workers may share this set, so the cache only changes from null to its
+   * normalized value, and a method must read the cache only once.
+   */
+  private final SetEnumValue convertAndCache() {
+    SetEnumValue fcnSet = this.fcnSet;
+    if (fcnSet == null) {
+      fcnSet = (SetEnumValue) this.toSetEnum();
+      fcnSet.deepNormalize();
+      this.fcnSet = fcnSet;
     }
-    else if (this.fcnSet == SetEnumValue.DummyEnum) {
-      SetEnumValue val = null;
-      synchronized(this) {
-        if (this.fcnSet == SetEnumValue.DummyEnum) {
-          val = (SetEnumValue) this.toSetEnum();
-          val.deepNormalize();
-        }
-      }
-      synchronized(this) {
-        if (this.fcnSet == SetEnumValue.DummyEnum) { this.fcnSet = val; }
-      }
-    }
+    return fcnSet;
   }
 
   @Override
   public final Value toSetEnum() {
-      if (this.fcnSet != null && this.fcnSet != SetEnumValue.DummyEnum) {
-        return this.fcnSet;
+      final SetEnumValue fcnSet = this.fcnSet;
+      if (fcnSet != null) {
+        return fcnSet;
       }
+      // Not this.isNormalized(), which reads the cache that another worker may
+      // publish during the enumeration below.
+      final boolean isNorm = this.domain.isNormalized() && this.range.isNormalized();
       ValueVec vals = new ValueVec();
       ValueEnumeration Enum = this.elements();
       Value elem;
@@ -311,38 +402,41 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
         vals.addElement(elem);
       }
       if (coverage) {cm.incSecondary(vals.size());}
-      return new SetEnumValue(vals, this.isNormalized(), cm);
+      return new SetEnumValue(vals, isNorm, cm);
   }
 
   @Override
   public final void write(final IValueOutputStream vos) throws IOException {
-	  fcnSet.write(vos);
+	  convertAndCache().write(vos);
   }
 
   /* The string representation of the value. */
   @Override
   public final StringBuffer toString(StringBuffer sb, int offset, boolean swallow) {
     try {
-      boolean unlazy = TLCGlobals.expand;
+      Value val = null;
       try {
-        if (unlazy) {
-          int dsz = this.domain.size();
-          int rsz = this.range.size();
-          long sz = 1;
-          for (int i = 0; i < dsz; i++) {
-            sz *= rsz;
-            if (sz < -2147483648 || sz > 2147483647) {
-              unlazy = false;
-              break;
+        if (TLCGlobals.expand) {
+          long sz;
+          if (this.domain.isEmpty()) {
+            sz = 1;
+          }
+          else {
+            final int dsz = this.domain.size();
+            final int rsz = this.range.size();
+            sz = 1;
+            for (int i = 0; i < dsz && sz <= 2147483647; i++) {
+              sz *= rsz;
             }
           }
-          unlazy = sz < TLCGlobals.enumBound;
+          if (sz < TLCGlobals.enumBound) {
+            val = this.toSetEnum();
+          }
         }
       }
-      catch (Throwable e) { if (swallow) unlazy = false; else throw e; }
+      catch (Throwable e) { if (!swallow) throw e; }
 
-      if (unlazy) {
-        Value val = this.toSetEnum();
+      if (val != null) {
         return val.toString(sb, offset, swallow);
       }
       else {
@@ -363,13 +457,20 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   @Override
   public final ValueEnumeration elements() {
     try {
-      if (this.fcnSet == null || this.fcnSet == SetEnumValue.DummyEnum) {
+      final SetEnumValue fcnSet = this.fcnSet;
+      if (fcnSet == null) {
+        // [S -> T] = {} <=> S # {} /\ T = {}, which decides emptiness without the
+        // enumeration of S that the enumerators below need. They answer the other
+        // rule, [{} -> T] = { <<>> }.
+        if (this.isEmpty()) {
+          return EMPTY_ENUMERATION;
+        }
     	  if (this.domain instanceof IntervalValue) {
     		  return new DomIVEnumerator();
     	  }
         return new Enumerator();
       }
-      return this.fcnSet.elements();
+      return fcnSet.elements();
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -385,25 +486,23 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
 	public DomIVEnumerator() {
       this.isDone = false;
       int sz = domain.size();
-      if (range instanceof Enumerable) {
-        this.enums = new ValueEnumeration[sz];
-        this.currentElems = new Value[sz];
-        // SZ Feb 24, 2009: never read locally
-        // ValueEnumeration enumeration = ((Enumerable)domSet).elements();
-        for (int i = 0; i < sz; i++) {
-          this.enums[i] = ((Enumerable)range).elements();
-          this.currentElems[i] = this.enums[i].nextElement();
-          if (this.currentElems[i] == null) {
-            this.enums = null;
-            this.isDone = true;
-            break;
-          }
-        }
-      }
-      else {
+      // [S -> T] needs one enumeration of T per element of S, and
+      // [{} -> T] = { <<>> } whatever T is.
+      if (sz > 0 && !(range instanceof Enumerable)) {
         Assert.fail("Attempted to enumerate a set of the form [D -> R]," +
               "but the range R:\n" + Values.ppr(range.toString()) +
               "\ncannot be enumerated.", getSource());
+      }
+      this.enums = new ValueEnumeration[sz];
+      this.currentElems = new Value[sz];
+      for (int i = 0; i < sz; i++) {
+        this.enums[i] = ((Enumerable)range).elements();
+        this.currentElems[i] = this.enums[i].nextElement();
+        if (this.currentElems[i] == null) {
+          this.enums = null;
+          this.isDone = true;
+          break;
+        }
       }
 	}
 
@@ -470,27 +569,25 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
       domSet.normalize();
       ValueVec elems = domSet.elems;
       int sz = elems.size();
-      if (range instanceof Enumerable) {
-        this.dom = new Value[sz];
-        this.enums = new ValueEnumeration[sz];
-        this.currentElems = new Value[sz];
-        // SZ Feb 24, 2009: never read locally
-        // ValueEnumeration enumeration = ((Enumerable)domSet).elements();
-        for (int i = 0; i < sz; i++) {
-          this.dom[i] = elems.elementAt(i);
-          this.enums[i] = ((Enumerable)range).elements();
-          this.currentElems[i] = this.enums[i].nextElement();
-          if (this.currentElems[i] == null) {
-            this.enums = null;
-            this.isDone = true;
-            break;
-          }
-        }
-      }
-      else {
+      // [S -> T] needs one enumeration of T per element of S, and
+      // [{} -> T] = { <<>> } whatever T is.
+      if (sz > 0 && !(range instanceof Enumerable)) {
         Assert.fail("Attempted to enumerate a set of the form [D -> R]," +
               "but the range R:\n" + Values.ppr(range.toString()) +
               "\ncannot be enumerated.", getSource());
+      }
+      this.dom = new Value[sz];
+      this.enums = new ValueEnumeration[sz];
+      this.currentElems = new Value[sz];
+      for (int i = 0; i < sz; i++) {
+        this.dom[i] = elems.elementAt(i);
+        this.enums[i] = ((Enumerable)range).elements();
+        this.currentElems[i] = this.enums[i].nextElement();
+        if (this.currentElems[i] == null) {
+          this.enums = null;
+          this.isDone = true;
+          break;
+        }
       }
     }
 
@@ -543,80 +640,38 @@ public class SetOfFcnsValue extends SetOfFcnsOrRcdsValue implements Enumerable {
   }
 	
 	@Override
-	protected tlc2.value.impl.SetOfFcnsOrRcdsValue.SubsetEnumerator getSubsetEnumerator(int k, int n) {
-		return new SubsetEnumerator(k, n);
+	protected Product product() {
+		return new FcnProduct();
 	}
 
-	class SubsetEnumerator extends SetOfFcnsOrRcdsValue.SubsetEnumerator {
+	final class FcnProduct extends Product {
+
 		private final SetEnumValue domSet;
 		private final SetEnumValue rangeSet;
-		private final int mod;
-		
-		SubsetEnumerator(final int k, final int n) {
-			super(k, n);
-			domSet = (SetEnumValue) domain.toSetEnum();
-			domSet.normalize();
 
-			rangeSet = (SetEnumValue) range.toSetEnum();
-
-			mod = range.size();
-		}
-
-		@Override
-		protected Value elementAt(final int idx) {
-			assert 0 <= idx && idx < size();
-
-			final Value[] range = new Value[domSet.size()];
-
-			for (int i = 0; i < domSet.size(); i++) {
-				final int elementAt = (int) (Math.floor(idx / Math.pow(mod, i)) % mod);
-				range[range.length - 1 - i] = rangeSet.elems.elementAt(elementAt);
-			}
-
-			return new FcnRcdValue(domSet.elems, range, true);
-		}
-	}
-
-	@Override
-	protected tlc2.value.impl.SetOfFcnsOrRcdsValue.BigIntegerSubsetEnumerator getBigSubsetEnumerator(int k) {
-		return new BigIntegerSubsetEnumerator(k);
-	}
-	
-	class BigIntegerSubsetEnumerator extends SetOfFcnsOrRcdsValue.BigIntegerSubsetEnumerator {
-		
-		private final SetEnumValue domSet;
-		private final SetEnumValue rangeSet;
-		private final BigInteger bMod;
-		private final int mod;
-
-		public BigIntegerSubsetEnumerator(final int k) {
-			super(k);
+		FcnProduct() {
 			this.domSet = (SetEnumValue) domain.toSetEnum();
 			this.domSet.normalize();
-			
-			this.rangeSet = (SetEnumValue) range.toSetEnum();
-			this.mod = range.size();
-			this.bMod = BigInteger.valueOf(mod);
 
-			this.sz = bMod.pow(domSet.size());
+			this.rangeSet = (SetEnumValue) range.toSetEnum();
+		}
+
+		// [S -> T] is the product of one co-domain per element of the domain, i.e. the
+		// radix is the same for every digit. Every entry is the co-domain enumerated
+		// once, however large S is.
+		@Override
+		SetEnumValue[] constituents() {
+			final SetEnumValue[] constituents = new SetEnumValue[domSet.size()];
+			Arrays.fill(constituents, rangeSet);
+			return constituents;
 		}
 
 		@Override
-		protected Value elementAt(final BigInteger idx) {
-			final Value[] range = new Value[domSet.size()];
-
-			for (int i = 0; i < domSet.size(); i++) {
-				final long scale = (long) Math.pow(mod, i);
-				final BigInteger bScale = BigInteger.valueOf(scale);
-				// idx2 is the index in the range (0,range.size^domset.size] 
-				final BigInteger idx2 = idx.divide(bScale);
-				final int elementAt = idx2.mod(bMod).intValueExact();
-				range[range.length - 1 - i] = rangeSet.elems.elementAt(elementAt);
-			}
-
-			return new FcnRcdValue(domSet.elems, range, true);
+		Value elementOf(final Value[] values) {
+			return new FcnRcdValue(domSet.elems, values, true);
 		}
 	}
+
 	public TLCVariable toTLCVariable(final TLCVariable variable, Random rnd) {
 		return super.toTLCVariable(variable, rnd);
 	}

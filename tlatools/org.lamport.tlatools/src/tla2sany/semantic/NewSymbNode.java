@@ -20,6 +20,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -88,7 +89,7 @@ public class NewSymbNode extends LevelNode {
   * information comes from the `set' expression.                           *
   *************************************************************************/
   @Override
-  public boolean levelCheck(int iter)       {
+  public boolean levelCheck(int iter, Errors errors)       {
 
     if (levelChecked < iter) {
       /*********************************************************************
@@ -99,14 +100,15 @@ public class NewSymbNode extends LevelNode {
       * class is changed to make levelCheck do something.                  *
       *********************************************************************/
       levelChecked = iter ;
-      boolean opDeclLevelCheck = opDeclNode.levelCheck(iter) ;
+      boolean opDeclLevelCheck = opDeclNode.levelCheck(iter, errors) ;
       level = opDeclNode.getLevel() ;
       if (set != null) {
-        levelCorrect = set.levelCheck(iter) ;
+        levelCorrect = set.levelCheck(iter, errors) ;
         level = Math.max(set.getLevel(), level);
         if (level == TemporalLevel) {
           levelCorrect = false;
-          errors.addError(this.stn.getLocation(),
+          errors.addMessage(ErrorCode.ASSUME_PROVE_NEW_CONSTANT_HAS_TEMPORAL_LEVEL_BOUND,
+                          this.stn.getLocation(),
                           "Level error:\n" +
                           "Temporal formula used as set.");
           }
@@ -181,27 +183,27 @@ public class NewSymbNode extends LevelNode {
    }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String setString = "" ;
     if (this.set != null) {
       setString = Strings.indent(2,
-                   "\nSet:" + Strings.indent(2, this.set.toString(depth-1)));
+                   "\nSet:" + Strings.indent(2, this.set.toString(depth-1, errors)));
      }
     return "\n*NewSymbNode: " +
-	    "  " + super.toString(depth) +
+	    "  " + super.toString(depth, errors) +
              Strings.indent(2, "\nKind: " + this.getKind() +
                           "\nopDeclNode:" + Strings.indent(2,
-                                this.opDeclNode.toString(depth-1)) +
+                                this.opDeclNode.toString(depth-1, errors)) +
              setString);
    }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("NewSymbNode");
-    e.appendChild(getOpDeclNode().export(doc,context));
+    e.appendChild(getOpDeclNode().export(doc,context, filter));
     if (getSet() != null) {
-      e.appendChild(getSet().export(doc,context));
+      e.appendChild(getSet().export(doc,context, filter));
     }
     return e;
   }

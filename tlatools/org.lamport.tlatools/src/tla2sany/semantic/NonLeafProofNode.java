@@ -2,12 +2,14 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
 import tla2sany.explorer.ExploreNode;
 import tla2sany.explorer.ExplorerVisitor;
+import tla2sany.st.SyntaxTreeConstants;
 import tla2sany.st.TreeNode;
 import tla2sany.utilities.Strings;
 import tla2sany.utilities.Vector;
@@ -145,7 +147,7 @@ public class NonLeafProofNode extends ProofNode {
   public Context     getContext() {return context ;}
 
   @Override
-  public boolean levelCheck(int iter) {
+  public boolean levelCheck(int iter, Errors errors) {
     /***********************************************************************
     * Level check the steps and the instantiated modules coming from       *
     * module definitions.                                                  *
@@ -154,7 +156,7 @@ public class NonLeafProofNode extends ProofNode {
     LevelNode[] ln = new LevelNode[steps.length + insts.length] ;
     System.arraycopy(steps, 0, ln, 0, steps.length) ;
     System.arraycopy(insts, 0, ln, steps.length, insts.length) ;
-    return this.levelCheckSubnodes(iter, ln) ;
+    return this.levelCheckSubnodes(iter, ln, errors) ;
    }
 
   /*
@@ -195,24 +197,24 @@ public class NonLeafProofNode extends ProofNode {
    }
 
   @Override
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
     String ret = "\n*ProofNode:\n"
-                  + super.toString(depth)
+                  + super.toString(depth, errors)
                   + Strings.indent(2, "\nsteps:") ;
     for (int i = 0 ; i < this.steps.length; i++) {
-        ret += Strings.indent(4, this.steps[i].toString(depth-1)) ;
+        ret += Strings.indent(4, this.steps[i].toString(depth-1, errors)) ;
       } ;
 
     /***********************************************************************
     * The following code for printing the context field copied without     *
     * understanding from ModuleNode.java.                                  *
     ***********************************************************************/
-    Vector contextEntries = context.getContextEntryStringVector(depth-1,false);
+    final Vector<String> contextEntries = context.getContextEntryStringVector(depth-1,false, errors);
     if (contextEntries != null) {
       for (int i = 0; i < contextEntries.size(); i++) {
         if (contextEntries.elementAt(i) != null) {
-          ret += Strings.indent(2, (String)contextEntries.elementAt(i));
+          ret += Strings.indent(2, contextEntries.elementAt(i));
          }
         else { ret += "*** null ***"; } ;
          }
@@ -221,11 +223,13 @@ public class NonLeafProofNode extends ProofNode {
    }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("steps");
 
+    assert(this.getTreeNode().isKind(SyntaxTreeConstants.N_Proof));
+    e.appendChild(appendText(doc, "proofLevel", Integer.toString(this.getTreeNode().getProofLevel())));
     for (int i=0; i< steps.length; i++) {
-      e.appendChild(steps[i].export(doc,context));
+      e.appendChild(steps[i].export(doc,context, filter));
     }
 
     return e;

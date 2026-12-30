@@ -4,6 +4,7 @@ package tla2sany.semantic;
 
 import java.math.BigInteger;
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -39,35 +40,40 @@ public class NumeralNode extends ExprNode {
    * @param stn
    * @throws AbortException
    */
-  public NumeralNode( String s, TreeNode stn ) throws AbortException {
+  public NumeralNode( String s, TreeNode stn, Errors errors ) throws AbortException {
     super(NumeralKind, stn);
     this.image = s;
     String num = s.toLowerCase();
     int radix = 10;
     if (num.charAt(0)=='\\') {
-     if (num.charAt(1)=='b') {
-    	 radix = 2;
-     } else if (num.charAt(1)=='o') {
-    	 radix = 8;
-     } else if (num.charAt(1)=='h') {
-    	 radix = 16;
-     } else {
-    	 throw new AbortException();  // This shouldn't happen.
+      if (num.charAt(1)=='b') {
+        radix = 2;
+      } else if (num.charAt(1)=='o') {
+        radix = 8;
+      } else if (num.charAt(1)=='h') {
+        radix = 16;
+      } else {
+        throw errors.addMessage(
+          ErrorCode.INTERNAL_ERROR,
+          stn.getLocation(),
+          "Unknown numeral format: %s",
+          num
+        );
      }
      num = num.substring(2);
     }
-    try {
 
+    try {
       this.value = Integer.parseInt( num, radix );
     } catch ( NumberFormatException e ) {
-      this.bigValue = new BigInteger( s, radix );
+      this.bigValue = new BigInteger( num, radix );
     }
   }
 
   public final int val() { return this.value; }
 
   public final BigInteger bigVal() { return this.bigValue; }
-  
+
   	/**
 	 * @return true if the numerical value of this instance should be referenced via
 	 *         {@link #val()}, false if it should be referenced via
@@ -87,7 +93,7 @@ public class NumeralNode extends ExprNode {
 
   /* Level Checking */
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     levelChecked = iter;
       /*********************************************************************
       * Set it just to show that levelCHeck was called.                    *
@@ -132,16 +138,16 @@ public class NumeralNode extends ExprNode {
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
-    return("\n*NumeralNode: " + super.toString(depth) + " Value: " + value +
+    return("\n*NumeralNode: " + super.toString(depth, errors) + " Value: " + value +
 	   (bigValue != null ? ("; big value: " + bigValue.toString()) : "") +
 	   "; image: " + image);
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
       String v = (bigValue != null) ? bigValue.toString() : (Integer.toString(value));
       Element e = doc.createElement("IntValue");
       Node n = doc.createTextNode(v);

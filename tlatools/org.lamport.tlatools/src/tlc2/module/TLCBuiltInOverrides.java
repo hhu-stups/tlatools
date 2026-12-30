@@ -33,7 +33,8 @@ public class TLCBuiltInOverrides implements ITLCOverrides {
 
 	@SuppressWarnings("rawtypes")
 	@Override
-	public Class[] get() {		
-		return new Class[] { TLCGetSet.class, TLCEval.class, TLCExt.class, Json.class };
+	public Class[] get() {
+		return new Class[] { TLCGetSet.class, TLCEval.class, TLCExt.class, Json.class, _TLCTrace.class,
+				_JsonTrace.class, _Possible.class };
 	}
 }

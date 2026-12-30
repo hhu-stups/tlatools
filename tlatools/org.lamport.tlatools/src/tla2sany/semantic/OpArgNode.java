@@ -6,6 +6,7 @@
 package tla2sany.semantic;
 
 import java.util.Hashtable;
+import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -69,10 +70,10 @@ public class OpArgNode extends ExprOrOpArgNode {
 
   /* Level check */
   @Override
-  public final boolean levelCheck(int iter) {
+  public final boolean levelCheck(int iter, Errors errors) {
     if (levelChecked >= iter) {return this.levelCorrect; } ;
     levelChecked = iter ;
-    levelCorrect        = op.levelCheck(iter) ;
+    levelCorrect        = op.levelCheck(iter, errors) ;
     level               = op.getLevel();
     levelParams         = op.getLevelParams();
     allParams           = op.getAllParams();
@@ -133,21 +134,21 @@ public class OpArgNode extends ExprOrOpArgNode {
   }
 
   @Override
-  public final String toString(int depth) {
+  public final String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
     return "\n*OpArgNode: " + ( name != null ? name.toString() : "null") +
-      "  " + super.toString(depth) +
+      "  " + super.toString(depth, errors) +
       "  arity: " + arity +
       "  op: " + (op != null ? "" + ((SemanticNode)op).getUid() : "null" );
   }
 
   @Override
-  protected Element getLevelElement(Document doc, SymbolContext context) {
+  protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
     Element e = doc.createElement("OpArgNode");
     Element n = doc.createElement("argument");
     //Element ope = op.getSymbolElement(doc, context);
-    Element ope = op.export(doc, context);
+    Element ope = op.export(doc, context, filter);
     n.appendChild(ope);
     e.appendChild(n);
 

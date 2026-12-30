@@ -2,7 +2,9 @@
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
 package tla2sany.semantic;
 
-import tla2sany.utilities.Stack;
+import java.util.ArrayDeque;
+import java.util.Deque;
+
 import tla2sany.utilities.Vector;
 import util.UniqueString;
 
@@ -20,10 +22,15 @@ import util.UniqueString;
 public class SymbolTable implements ASTConstants {
 
    
-  private Stack               contextStack;  
-     // A SymbolTable is a stack of contexts.  New contexts are
-     // pushed on the stack for LET, for formal param lists, 
-     // for bound variables sets, and for inner modules
+  /**
+   * A {@link SymbolTable} is a stack of {@link Context} objects. New
+   * {@link Context} objects are pushed on the stack for a LET, for formal
+   * parameter lists, for bound variable sets, and for inner modules. Note
+   * that with {@link java.util.Deque}, iteration goes from top of stack to
+   * bottom (or rather, head to tail of the double-ended queue).
+   */
+  private final Deque<Context> contextStack;
+
   private Context             topContext;    
      // The top context on the stack
   private Context             baseContext;   
@@ -46,8 +53,8 @@ public class SymbolTable implements ASTConstants {
     baseContext = topContext;
 
     errors = errs;
-    contextStack = new Stack();
-    contextStack.push( topContext );
+    contextStack = new ArrayDeque<>();
+    contextStack.addFirst(topContext);
     this.mt = mt;
   };
 
@@ -55,11 +62,8 @@ public class SymbolTable implements ASTConstants {
   public SymbolTable(ExternalModuleTable mt, Errors errs, SymbolTable st) {
     modNode = st.modNode;
     errors = errs;
-    contextStack = new Stack();
-    for (int i = 0; i < st.contextStack.size(); i++) {
-      contextStack.push( st.contextStack.elementAt( i ) );
-    }
-    baseContext = (Context)contextStack.elementAt(0);
+    contextStack = new ArrayDeque<>(st.contextStack);
+    baseContext = contextStack.peekLast();
     this.mt = mt;
   }
 
@@ -71,13 +75,13 @@ public class SymbolTable implements ASTConstants {
   public final Context getContext() { return topContext; }
 
   public final void pushContext( Context ct ) {
-    contextStack.push( ct ); 
+    contextStack.addFirst(ct); 
     topContext = ct;
   }
 
   public final void popContext() {
-    contextStack.pop();
-    topContext = (Context) contextStack.peek();
+    contextStack.removeFirst();
+    topContext = contextStack.peekFirst();
   }
 
   public final void setModuleNode(ModuleNode mn) { modNode = mn; }
@@ -89,8 +93,7 @@ public class SymbolTable implements ASTConstants {
   * null if there is no entry for `name'.                                  *
   *************************************************************************/
 	public final SymbolNode resolveSymbol(UniqueString name) {
-		for (int c = contextStack.size() - 1; c >= 0; c--) {
-			Context ct = (Context) contextStack.elementAt(c);
+		for (Context ct : contextStack) {
 			SymbolNode r = ct.getSymbol(name);
 			if (r != null)
 				return r;
@@ -101,8 +104,7 @@ public class SymbolTable implements ASTConstants {
   public final ModuleNode resolveModule(UniqueString name) {
     ModuleName modName = new ModuleName(name);
 
-    for (int c = contextStack.size()-1; c >= 0; c--) {
-      Context ct = (Context)contextStack.elementAt(c);
+    for (Context ct : contextStack) {
       SymbolNode res = ct.getSymbol(modName);
       if (res != null) return (ModuleNode)res;
     }
@@ -136,7 +138,17 @@ public class SymbolTable implements ASTConstants {
       return true;
     }
 
-// System.out.println("*** Was found in symbol table " + symbol.getKind());
+    // If the symbol being redefined is a built-in symbol, this is definitely an error
+    // Note check below this one encapsulates this case so this check should
+    // come first so a more descriptive error can be provided.
+    if (currentBinding.getTreeNode().getLocation().source().equals("--TLA+ BUILTINS--")) {
+      errors.addMessage(
+        ErrorCode.BUILT_IN_SYMBOL_REDEFINED,
+        symbol.getTreeNode().getLocation(),
+        "Symbol %s is a built-in operator, and cannot be redefined.",
+        name);
+      return false;
+    } 
 
     // If the currentBinding is to a different SymbolNode that does
     // not have the same kind or arity as "symbol" then this is
@@ -148,21 +160,16 @@ public class SymbolTable implements ASTConstants {
 	symbol.getKind() == BoundSymbolKind ||
 	currentBinding.getKind() != symbol.getKind() ||
         currentBinding.getArity() != symbol.getArity()) {
-      errors.addError(symbol.getTreeNode().getLocation(),
-		      "Multiply-defined symbol '" + name +
-                      "': this definition or declaration conflicts \nwith the one at " +
-                      currentBinding.getTreeNode().getLocation().toString() + ".");
+      errors.addMessage(ErrorCode.SYMBOL_REDEFINED,
+		      symbol.getTreeNode().getLocation(),
+		      "Multiply-defined symbol '%s': this definition or declaration conflicts \n"
+		          + "with the one at %s.",
+		      name,
+		      currentBinding.getTreeNode().getLocation().toString());
       return false;
     }
 // System.out.println("*** Was found in symbol table " + symbol.getKind());
  
-    // If the symbol being redefined is a built-in symbol, this is definitely an error
-    if (currentBinding.getTreeNode().getLocation().source().equals("--TLA+ BUILTINS--")) {
-      errors.addError(symbol.getTreeNode().getLocation(),
-		      "Symbol " + name + " is a built-in operator, and cannot be redefined.");  
-      return false;
-    } 
-
 // The following test is misguided. The problem we need to worry about is merging symbols
 // from the same module twice or more through EXTENDS or INSTANCE. Not multiple definitions.
 
@@ -205,15 +212,14 @@ public class SymbolTable implements ASTConstants {
     if (symbol.sameOriginallyDefinedInModule(currentBinding)) {
         return true ;
     }
-    errors.addWarning(symbol.getTreeNode().getLocation(), 
-		      "Multiple declarations or definitions for symbol " + name +
-		      ".  \nThis duplicates the one at " +
-		      currentBinding.getTreeNode().getLocation().toString()
-		      + "."
-		      // This part of message commented out by LL on 24 Oct 2009
-//		      The original declaration or definition will be used, " +
-//		      "and this one will be ignored." 
-		      ); 
+    // This part of message commented out by LL on 24 Oct 2009
+    //   "The original declaration or definition will be used, "
+    //   + "and this one will be ignored."
+    errors.addMessage(ErrorCode.INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+            symbol.getTreeNode().getLocation(),
+            "Multiple declarations or definitions for symbol %s.  \nThis duplicates the one at %s.",
+            name,
+            currentBinding.getTreeNode().getLocation().toString());
 
     return true; 
   } // end addSymbol() 
@@ -233,10 +239,12 @@ public class SymbolTable implements ASTConstants {
       return true;
     }
 
-    errors.addError(symbol.getTreeNode().getLocation(),
-		    "Multiply-defined module '" + name +
-		    "': this definition or declaration conflicts \nwith the one at " +
-		    currentBinding.getTreeNode().getLocation().toString() + ".");
+    errors.addMessage(ErrorCode.MODULE_REDEFINED,
+		    symbol.getTreeNode().getLocation(),
+		    "Multiply-defined module '%s': this definition or declaration conflicts \n"
+		        + "with the one at %s.",
+		    name,
+		    currentBinding.getTreeNode().getLocation().toString());
     return false;
   }
   
@@ -244,12 +252,11 @@ public class SymbolTable implements ASTConstants {
   public String toString() {
     String ret = "\n\n***SymbolTable\n\n*** top context";
 
-    for (int c = contextStack.size()-1; c >= 0; c--) {
-      Context ct = (Context) contextStack.elementAt(c);
-      Vector v = ct.getContextEntryStringVector(1,true);
+    for (Context ct : contextStack) {
+      final Vector<String> v = ct.getContextEntryStringVector(1,true, errors);
 
       for (int i = 0; i < v.size(); i++) {
-        ret += (String)v.elementAt(i);
+        ret += v.elementAt(i);
       }
       ret += "\n\n*** next context\n";
     }

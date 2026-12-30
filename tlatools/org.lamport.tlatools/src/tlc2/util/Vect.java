@@ -5,21 +5,23 @@
 package tlc2.util;
 
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.NoSuchElementException;
 import java.util.Vector;
+import java.util.stream.Stream;
 
 /**
  * TODO it's unclear why we've written our own list implementation; we should consider using existing framework code for this;
  * 		we've also written our own "Vector" class in SANY...
  */
 @SuppressWarnings("unchecked")
-public class Vect<E> implements Cloneable, Serializable {
+public class Vect<E> implements Serializable {
 	private static final long serialVersionUID = 1L;
 
 	
-  private E[] elementData;
-  private int elementCount;
+  private /*@ spec_public */ E[] elementData;
+  private /*@ spec_public */ int elementCount;
          
   final class Enumerator implements Enumeration<E> {
     int index = 0;
@@ -81,13 +83,6 @@ public class Vect<E> implements Cloneable, Serializable {
 
   public int capacity() { return this.elementData.length; }
 
-  public Object clone() {
-    Vect<E> v = new Vect<>(this.elementData.length);
-    System.arraycopy(this.elementData, 0, v.elementData, 0, this.elementCount);
-    v.elementCount = this.elementCount;
-    return v;
-  }
-
   public final boolean contains(Object elem) {
     return (this.indexOf(elem) != -1);
   }
@@ -103,9 +98,10 @@ public class Vect<E> implements Cloneable, Serializable {
   @SuppressWarnings("rawtypes")
   public Enumeration<E> elements() { return new Vect.Enumerator(); }
 
+  //@ requires 0 <= elementCount && elementCount <= elementData.length;
   public final void ensureCapacity(int minCapacity) { 
     if (this.elementData.length < minCapacity) {
-      int newCapacity = elementData.length + elementData.length;
+      int newCapacity = (int) Math.min(2L * elementData.length, Integer.MAX_VALUE - 8);
       if (newCapacity < minCapacity) {
 	newCapacity = minCapacity;
       }
@@ -217,4 +213,8 @@ public class Vect<E> implements Cloneable, Serializable {
     return buf.toString();
   }
 
+  public Stream<E> stream() {
+	  return Arrays.stream(elementData, 0, elementCount);
+  }
+  
 }

@@ -32,10 +32,10 @@ public class ExternalModuleTable implements ExploreNode {
 
     public ModuleNode getModuleNode() { return moduleNode; }
 
-    public void printMTE(int depth, boolean b) {
+    public void printMTE(int depth, boolean b, Errors errors) {
       if (moduleNode != null) {
         System.out.print(Strings.indent(2, "\nModule: ")); 
-        moduleNode.print(2,depth,b);
+        moduleNode.print(2,depth,b, errors);
       }
       else {
         System.out.print(Strings.indent(2, "\nModule: " + 
@@ -55,11 +55,11 @@ public class ExternalModuleTable implements ExploreNode {
       if (ctxt != null)      ctxt.walkGraph(moduleNodesTable, visitor);
     } // end walkGraph()
 
-    public String toString(int depth) {
+    public String toString(int depth, Errors errors) {
       if (depth <= 0) return "";
       
       if (moduleNode != null) {
-	return Strings.indent(2, "\nModule: " + Strings.indent(2,moduleNode.toString(depth)) );
+	return Strings.indent(2, "\nModule: " + Strings.indent(2,moduleNode.toString(depth, errors)) );
       } else {
 	return Strings.indent(2, "\nModule: " + Strings.indent(2, "\n***Null ExternalModuleTable entry; " + 
 							       "module contained error and was not created."));
@@ -81,22 +81,16 @@ public class ExternalModuleTable implements ExploreNode {
   * moduleHashTable, and that each of its entries has a moduleName as the  *
   * key and a value that's an ExternalModuleTableEntry object.             *
   *************************************************************************/
-  public Hashtable<UniqueString, ExternalModuleTableEntry> moduleHashTable;
+  public final Hashtable<UniqueString, ExternalModuleTableEntry> moduleHashTable = new Hashtable<>();
 
   // Vector moduleVector contains ModuleNodes (the same ones as
   // moduleHashTable), but preserves the order in which they were
   // inserted.  If module A depends on module B, then A has a HIGHER
   // index than B.
-  public Vector<ModuleNode>    moduleNodeVector;
+  public final Vector<ModuleNode> moduleNodeVector = new Vector<>();
 
   // The nodule node of the root module
   public ModuleNode rootModule;
-
-  // Constructor
-  public ExternalModuleTable() {
-    moduleHashTable  = new Hashtable<>();
-    moduleNodeVector = new Vector<>();
-  }
 
   // Set and get the rootModule field
   public ModuleNode getRootModule()              { return rootModule; }
@@ -123,7 +117,7 @@ public class ExternalModuleTable implements ExploreNode {
   public ModuleNode[] getModuleNodes() {
     ModuleNode [] mods = new ModuleNode[moduleNodeVector.size()];
     for (int i = 0; i < mods.length; i++) {
-      mods[i] = (ModuleNode)moduleNodeVector.elementAt(i);
+      mods[i] = moduleNodeVector.elementAt(i);
     }
     return mods;
   }
@@ -158,7 +152,7 @@ public class ExternalModuleTable implements ExploreNode {
     return "\nModule Table:" + Strings.indent(2,ret);
   }
 
-  public void printExternalModuleTable(int depth, boolean b) {
+  public void printExternalModuleTable(int depth, boolean b, Errors errors) {
     System.out.print("\nExternal Module Table:");
 
     for (int i = 0; i < moduleNodeVector.size(); i++) {
@@ -166,7 +160,7 @@ public class ExternalModuleTable implements ExploreNode {
 
       if (mn != null) {
         System.out.print(Strings.indent(2, "\nModule: ")); 
-        mn.print(2,depth,b);
+        mn.print(2,depth,b, errors);
       } else {
         System.out.print(Strings.indent(2, "\nModule: " + 
                          Strings.indent(2, "\n***Null ExternalModuleTable entry; " + 
@@ -180,14 +174,14 @@ public class ExternalModuleTable implements ExploreNode {
    */
   public String levelDataToString() { return "Dummy level string"; }
 
-  public String toString(int depth) {
+  public String toString(int depth, Errors errors) {
     if (depth <= 0) return "";
 
     String ret = "";
     for (int i = 0; i < moduleNodeVector.size(); i++) {
-      ModuleNode mn = (ModuleNode)moduleNodeVector.elementAt(i);
+      ModuleNode mn = moduleNodeVector.elementAt(i);
       if (mn != null) {
-        ret += Strings.indent(2, "\nModule: " + Strings.indent(2, mn.toString(depth)) );
+        ret += Strings.indent(2, "\nModule: " + Strings.indent(2, mn.toString(depth, errors)) );
       } else {
 	String str = "\n***Null ExternalModuleTable entry; module contained error and was not created.";
 	ret += Strings.indent(2, "\nModule: " + Strings.indent(2, str));
