@@ -6,7 +6,7 @@ plugins {
 }
 
 project.group = 'de.hhu.stups'
-project.version = "1.1.1-SNAPSHOT"
+project.version = "1.2.0-SNAPSHOT"
 
 final snapshotsRepoUrl = "https://central.sonatype.com/repository/maven-snapshots/"
 final releasesStagingRepoUrl = "https://ossrh-staging-api.central.sonatype.com/service/local/"
