@@ -1,36 +1,37 @@
 package tlc2.output;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
-import java.util.Hashtable;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ModuleNode;
 import tla2sany.st.Location;
+
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateInfo;
 
 public class OutputCollector {
 
 	private static TLCState initialState = null;
-	private static ArrayList<TLCStateInfo> trace = null;
-	private static ArrayList<Message> allMessages = new ArrayList<Message>();
-	private static Hashtable<Location, Long> lineCount = new Hashtable<Location, Long>();
+	private static List<TLCStateInfo> trace = new ArrayList<>();
+	private static List<Message> allMessages = new ArrayList<>();
+	private static Map<Location, Long> lineCount = new HashMap<>();
 	private static ModuleNode moduleNode = null;
-	private static ArrayList<ExprNode> violatedAssumptions = new ArrayList<>();
+	private static List<ExprNode> violatedAssumptions = new ArrayList<>();
 
-	public static ArrayList<TLCStateInfo> getTrace() {
-		return trace;
+	public static List<TLCStateInfo> getTrace() {
+		return Collections.unmodifiableList(trace);
 	}
 
-	public static void setTrace(ArrayList<TLCStateInfo> trace) {
+	public static void setTrace(List<TLCStateInfo> trace) {
 		OutputCollector.trace = trace;
 	}
 
 	public static void addStateToTrace(TLCStateInfo tlcStateInfo) {
-		if (trace == null) {
-			trace = new ArrayList<TLCStateInfo>();
-		}
 		trace.add(tlcStateInfo);
 	}
 
@@ -42,16 +43,16 @@ public class OutputCollector {
 		return OutputCollector.initialState;
 	}
 
-	public static ArrayList<Message> getAllMessages() {
-		return allMessages;
+	public static List<Message> getAllMessages() {
+		return Collections.unmodifiableList(allMessages);
 	}
 
 	public static void addViolatedAssumption(ExprNode assumption) {
 			violatedAssumptions.add(assumption);
 	}
 
-	public static ArrayList<ExprNode> getViolatedAssumptions() {
-		return violatedAssumptions;
+	public static List<ExprNode> getViolatedAssumptions() {
+		return Collections.unmodifiableList(violatedAssumptions);
 	}
 
 	public synchronized static void saveMessage(int messageClass,
@@ -70,8 +71,8 @@ public class OutputCollector {
 		OutputCollector.moduleNode = moduleNode;
 	}
 
-	public static Hashtable<Location, Long> getLineCountTable() {
-		return new Hashtable<Location, Long>(lineCount);
+	public static Map<Location, Long> getLineCountTable() {
+		return Collections.unmodifiableMap(lineCount);
 	}
 
 	public static void putLineCount(Location location, long val) {
