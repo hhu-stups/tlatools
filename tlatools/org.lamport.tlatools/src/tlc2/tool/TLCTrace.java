@@ -415,6 +415,7 @@ public class TLCTrace {
 			StatePrinter.printInvariantViolationStateTraceState(info,
 					StatePrinter.getPreviousState(info, lastPrinted), ++idx);
 			lastPrinted = info;
+			trace.add(s0);
 			
 			sinfo = this.tool.getState(s1.fingerPrint(), s0.state);
 			if (sinfo == null) {
